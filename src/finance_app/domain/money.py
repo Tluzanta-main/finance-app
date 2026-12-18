@@ -59,7 +59,7 @@ class Money:
     def to_decimal(self) -> Decimal:
         """Dollars as an exact Decimal with two places."""
         sign = 1 if self.cents < 0 else 0
-        digits = tuple(int(digit) for digit in str(abs(self.cents)))
+        digits = Decimal(abs(self.cents)).as_tuple().digits  # Decimal(int) is always exact
         return Decimal((sign, digits, -2))
 
     def __add__(self, other: Money) -> Money:
