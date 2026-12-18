@@ -11,6 +11,7 @@ CHECKS: list[tuple[str, list[str]]] = [
     ("ruff lint", ["ruff", "check", "."]),
     ("pyright (strict)", ["pyright"]),
     ("layer boundaries", ["lint-imports"]),
+    ("money rules (ADR-0003)", [sys.executable, "scripts/money_lint.py"]),
     ("tests", ["pytest"]),
 ]
 

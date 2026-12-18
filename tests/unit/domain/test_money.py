@@ -5,6 +5,8 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from finance_app.domain.money import ZERO, Money
 
@@ -162,12 +164,14 @@ def test_large_amounts_add_exactly() -> None:
     assert big - Money(1) == Money(10**20)
 
 
-@pytest.mark.parametrize("other", [1, 1.5, D("1.00")])
-def test_arithmetic_with_non_money_raises(other: Any) -> None:
-    with pytest.raises((TypeError, AttributeError)):
+@pytest.mark.parametrize("other", [1, 1.5, D("1.00"), None])
+def test_arithmetic_with_non_money_raises_type_error(other: Any) -> None:
+    with pytest.raises(TypeError):
         _ = Money(100) + other
-    with pytest.raises((TypeError, AttributeError)):
+    with pytest.raises(TypeError):
         _ = Money(100) - other
+    with pytest.raises(TypeError):
+        _ = other + Money(100)
 
 
 # --- scale --------------------------------------------------------------------------
@@ -257,3 +261,89 @@ def test_monthly_matches_reference_on_a_grid() -> None:
     for cents in range(-5_000, 5_001):
         expected = _reference_cents(D(cents) / 12 / 100)
         assert Money(cents).monthly().cents == expected, cents
+
+
+# --- inputs that are not Decimal, or absurd Decimals (T01 review findings) ------------
+
+
+@pytest.mark.parametrize("bad", [1.5, 0.11, 1, "1.50", None])
+def test_from_decimal_rejects_non_decimal(bad: Any) -> None:
+    with pytest.raises(TypeError):
+        Money.from_decimal(bad)
+
+
+@pytest.mark.parametrize("bad", [0.11, 1, "0.11", None])
+def test_scale_rejects_non_decimal_rates(bad: Any) -> None:
+    with pytest.raises(TypeError):
+        Money(100).scale(bad)
+
+
+@pytest.mark.parametrize("bad", [D("1E-999999999"), D("1E+999999999"), D("5E-101")])
+def test_absurd_exponents_are_rejected_not_computed(bad: Decimal) -> None:
+    # A typed-in rate like 1E-999999999 would otherwise build a 10**999999999 integer and hang.
+    with pytest.raises(ValueError):
+        Money.from_decimal(bad)
+    with pytest.raises(ValueError):
+        Money(100).scale(bad)
+
+
+def test_exponent_limit_still_allows_realistic_values() -> None:
+    assert Money.from_decimal(D("1E-100")) == ZERO
+    assert Money(100).scale(D("1E+20")) == Money(100 * 10**20)
+
+
+# --- properties (Hypothesis) ----------------------------------------------------------
+
+cents_st = st.integers(min_value=-(10**18), max_value=10**18)
+money_st = cents_st.map(Money)
+dollars_st = st.decimals(
+    min_value=-(10**12), max_value=10**12, places=5, allow_nan=False, allow_infinity=False
+)
+rate_st = st.decimals(min_value=-10, max_value=10, places=6, allow_nan=False, allow_infinity=False)
+
+
+def _oracle(compute: Any) -> int:
+    """Run `compute()` (a Decimal expression in dollars) at high precision, then round to cents."""
+    with localcontext() as ctx:
+        ctx.prec = 200
+        return _reference_cents(compute())
+
+
+@given(money_st, money_st, money_st)
+def test_addition_is_commutative_and_associative(a: Money, b: Money, c: Money) -> None:
+    assert a + b == b + a
+    assert (a + b) + c == a + (b + c)
+
+
+@given(money_st, money_st)
+def test_sub_is_add_of_neg(a: Money, b: Money) -> None:
+    assert a - b == a + (-b)
+    assert a - b + b == a
+    assert -(a - b) == b - a
+    assert -a + a == ZERO
+
+
+@given(money_st)
+def test_to_decimal_round_trips(m: Money) -> None:
+    assert Money.from_decimal(m.to_decimal()) == m
+    assert m.to_decimal().as_tuple().exponent == -2
+
+
+@given(dollars_st)
+def test_from_decimal_agrees_with_quantize(dollars: Decimal) -> None:
+    assert Money.from_decimal(dollars).cents == _oracle(lambda: dollars)
+
+
+@given(cents_st, rate_st)
+def test_scale_agrees_with_quantize(cents: int, rate: Decimal) -> None:
+    assert Money(cents).scale(rate).cents == _oracle(lambda: D(cents) * rate / 100)
+
+
+@given(cents_st)
+def test_monthly_agrees_with_quantize(cents: int) -> None:
+    assert Money(cents).monthly().cents == _oracle(lambda: D(cents) / 12 / 100)
+
+
+@given(money_st)
+def test_monthly_is_within_half_a_cent_of_a_twelfth(m: Money) -> None:
+    assert abs(m.monthly().cents * 12 - m.cents) <= 6

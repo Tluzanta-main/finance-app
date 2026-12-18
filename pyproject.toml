@@ -19,6 +19,7 @@ finance-app = "finance_app.main:run"
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.177.1",
     "import-linter>=2.1",
     "pyright>=1.1.390",
     "pytest>=8.3",

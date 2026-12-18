@@ -12,6 +12,7 @@ from decimal import Decimal
 
 _CENTS_PER_DOLLAR = 100
 _MONTHS_PER_YEAR = 12
+_MAX_ABS_EXPONENT = 100
 
 
 def _div_round_half_up(numerator: int, denominator: int) -> int:
@@ -23,9 +24,18 @@ def _div_round_half_up(numerator: int, denominator: int) -> int:
 
 
 def _exact_ratio(value: Decimal, what: str) -> tuple[int, int]:
-    """value as (numerator, positive denominator); ValueError for NaN or infinity."""
+    """value as (numerator, positive denominator).
+
+    TypeError unless value is a Decimal (no float, ADR-0003). ValueError for NaN, infinity, or an
+    exponent beyond +/-_MAX_ABS_EXPONENT, which would otherwise build a huge integer and hang.
+    """
+    if type(value) is not Decimal:
+        raise TypeError(f"{what} must be a Decimal, got {type(value).__name__}")
     if not value.is_finite():
         raise ValueError(f"{what} must be a finite Decimal, got {value}")
+    exponent = value.as_tuple().exponent
+    if isinstance(exponent, int) and abs(exponent) > _MAX_ABS_EXPONENT:
+        raise ValueError(f"{what} exponent {exponent} is outside +/-{_MAX_ABS_EXPONENT}")
     return value.as_integer_ratio()
 
 
@@ -53,9 +63,13 @@ class Money:
         return Decimal((sign, digits, -2))
 
     def __add__(self, other: Money) -> Money:
+        if type(other) is not Money:
+            return NotImplemented
         return Money(self.cents + other.cents)
 
     def __sub__(self, other: Money) -> Money:
+        if type(other) is not Money:
+            return NotImplemented
         return Money(self.cents - other.cents)
 
     def __neg__(self) -> Money:
