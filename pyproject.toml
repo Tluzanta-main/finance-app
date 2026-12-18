@@ -1,0 +1,111 @@
+[project]
+name = "finance-app"
+version = "0.1.0"
+description = "Household budgeting app: Plaid transactions, budgets, and take-home pay projections."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.14",
+    "argon2-cffi>=23.1",
+    "cryptography>=44",
+    "nicegui>=2.0",
+    "plaid-python>=29",
+    "pydantic-settings>=2.6",
+    "sqlalchemy>=2.0",
+]
+
+[project.scripts]
+finance-app = "finance_app.main:run"
+
+[dependency-groups]
+dev = [
+    "import-linter>=2.1",
+    "pyright>=1.1.390",
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+# --- Lint & format -----------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests", "scripts"]
+extend-exclude = ["docs", "*.md"]  # docs contain illustrative, non-runnable code
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "DTZ"]
+
+# --- Types ---------------------------------------------------------------------
+[tool.pyright]
+include = ["src", "tests", "scripts"]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+# --- Tests ---------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+# --- Layer boundaries -------------------------------------------------------
+[tool.importlinter]
+root_package = "finance_app"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "domain is pure: no app layers, no third-party packages"
+type = "forbidden"
+source_modules = ["finance_app.domain"]
+forbidden_modules = [
+    "finance_app.services",
+    "finance_app.adapters",
+    "finance_app.ui",
+    "finance_app.main",
+    "alembic",
+    "argon2",
+    "cryptography",
+    "nicegui",
+    "plaid",
+    "pydantic",
+    "pydantic_settings",
+    "sqlalchemy",
+]
+
+[[tool.importlinter.contracts]]
+name = "services depend on domain only"
+type = "forbidden"
+source_modules = ["finance_app.services"]
+forbidden_modules = [
+    "finance_app.adapters",
+    "finance_app.ui",
+    "finance_app.main",
+    "nicegui",
+    "plaid",
+    "sqlalchemy",
+]
+
+[[tool.importlinter.contracts]]
+name = "adapters depend on domain only"
+type = "forbidden"
+source_modules = ["finance_app.adapters"]
+forbidden_modules = [
+    "finance_app.services",
+    "finance_app.ui",
+    "finance_app.main",
+]
+
+[[tool.importlinter.contracts]]
+name = "ui never touches adapters directly"
+type = "forbidden"
+source_modules = ["finance_app.ui"]
+forbidden_modules = [
+    "finance_app.adapters",
+    "finance_app.main",
+    "plaid",
+    "sqlalchemy",
+]

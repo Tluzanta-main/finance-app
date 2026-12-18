@@ -1,0 +1,9 @@
+"""/: leftover projection and budget vs actual, filterable by person."""
+
+from __future__ import annotations
+
+from finance_app.services.container import AppServices
+
+
+def register(services: AppServices) -> None:
+    raise NotImplementedError("T10")
