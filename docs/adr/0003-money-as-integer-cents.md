@@ -11,4 +11,4 @@ All amounts use the `Money` value type holding integer cents. Rates are `Decimal
 ## Consequences
 - Totals always reconcile to the cent.
 - Plaid returns floats: adapters convert them via `Decimal(str(value))` before building `Money`.
-- `float` in money or tax code is a review failure.
+- `float`, builtin `round()`, and `quantize()` without `ROUND_HALF_UP` are rejected in `domain` and `services` by `scripts/money_lint.py`, part of `scripts/check.py` (ADR-0007).
