@@ -107,6 +107,25 @@ def _write(tmp_path: Path, source: str, name: str = "bad.py") -> Path:
         ("import math as m\nx = m.trunc(7)\n", "MONEY008"),
         ("import builtins as b\nz = b.round(7)\n", "MONEY003"),
         ("from builtins import round as r\nz = r(7)\n", "MONEY003"),
+        # T02 review: alias resolution must not lose rules (one aliased bad case per rule)
+        ("from numpy import round\nz = round(7)\n", "MONEY003"),  # half-even too
+        ("import builtins\nx = builtins.float('1.5')\n", "MONEY002"),
+        ("from builtins import float as f\nx = f('1.5')\n", "MONEY002"),
+        (
+            "from decimal import ROUND_HALF_EVEN as ROUND_HALF_UP, Decimal\n"
+            "q = Decimal('1').quantize(Decimal('1'), rounding=ROUND_HALF_UP)\n",
+            "MONEY004",
+        ),
+        (
+            "from builtins import int as i\n"
+            "def f(d: object) -> int:\n    return i(d)  # type: ignore\n",
+            "MONEY005",
+        ),
+        (
+            "from decimal import ROUND_FLOOR, localcontext as lc\n"
+            "with lc(rounding=ROUND_FLOOR): pass\n",
+            "MONEY006",
+        ),
     ],
 )
 def test_each_rule_fails_with_a_fix_hint(tmp_path: Path, source: str, code: str) -> None:
@@ -152,7 +171,10 @@ def test_correct_code_passes(tmp_path: Path) -> None:
         "    t4 = read_toml(fh, parse_float=Decimal)\n"
         # a name that merely shadows a module is not that module
         "import statistics as math\n"
-        "s = math.median([1, 2])\n",
+        "s = math.median([1, 2])\n"
+        # T02 review: an aliased ROUND_HALF_UP is still half up
+        "from decimal import ROUND_HALF_UP as UP\n"
+        "u = Decimal('1.005').quantize(Decimal('0.01'), rounding=UP)\n",
         name="good.py",
     )
     result = _lint(good)

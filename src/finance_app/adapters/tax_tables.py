@@ -69,7 +69,7 @@ def _amount(value: object) -> Money:
 
 def _rate(value: object) -> Decimal:
     rate = _number(value)
-    if not 0 <= rate < 1:
+    if rate.is_signed() or not 0 <= rate < 1:  # is_signed also rejects -0.0
         raise ValueError(f"rates are fractions from 0 up to (not including) 1, got {rate}")
     return rate
 
@@ -78,8 +78,9 @@ def _check_source(value: object) -> str:
     if not isinstance(value, str):
         raise ValueError(f"`source` must be a string: {_SOURCE_HINT}")
     parts = urlsplit(value)
-    host = parts.hostname or ""
-    if parts.scheme != "https" or not host.endswith(".gov"):
+    labels = (parts.hostname or "").split(".")
+    official = len(labels) >= 2 and all(labels) and labels[-1] == "gov"
+    if parts.scheme != "https" or not official:
         raise ValueError(f"`source` {value!r} is not {_SOURCE_HINT}")
     return value
 

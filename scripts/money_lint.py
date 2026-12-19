@@ -56,10 +56,6 @@ def _name_of(node: ast.expr) -> str | None:
     return None
 
 
-def _is_half_up(node: ast.expr | None) -> bool:
-    return node is not None and _name_of(node) == "ROUND_HALF_UP"
-
-
 def _keyword(call: ast.Call, name: str) -> ast.expr | None:
     return next((kw.value for kw in call.keywords if kw.arg == name), None)
 
@@ -115,6 +111,14 @@ class _Visitor(ast.NodeVisitor):
     def _is_toml_loader(self, node: ast.expr) -> bool:
         qualified = self._qualified(node)
         return qualified is not None and qualified[0] == "tomllib" and qualified[1] in _TOML_LOADERS
+
+    def _is_half_up(self, node: ast.expr | None) -> bool:
+        """decimal.ROUND_HALF_UP however it is spelled: bare, `decimal.`, or imported `as` X."""
+        if node is None:
+            return False
+        if isinstance(node, ast.Name) and node.id not in self._imported:
+            return node.id == "ROUND_HALF_UP"
+        return self._qualified(node) == ("decimal", "ROUND_HALF_UP")
 
     def _is_decimal_type(self, node: ast.expr | None) -> bool:
         if node is None:
@@ -181,7 +185,7 @@ class _Visitor(ast.NodeVisitor):
             if (
                 isinstance(target, ast.Attribute)
                 and target.attr == "rounding"
-                and not _is_half_up(value)
+                and not self._is_half_up(value)
             ):
                 self._add(target, "MONEY006")
 
@@ -206,6 +210,8 @@ class _Visitor(ast.NodeVisitor):
         qualified = self._qualified(node)
         if qualified is not None and qualified[0] == "math" and qualified[1] in _MATH_ROUNDERS:
             self._add(node, "MONEY008")
+        if qualified == ("builtins", "float"):
+            self._add(node, "MONEY002")
         self._check_uncalled_loader(node)
         self.generic_visit(node)
 
@@ -213,6 +219,8 @@ class _Visitor(ast.NodeVisitor):
         names = {alias.name for alias in node.names}
         if node.module == "math" and names & _MATH_ROUNDERS:
             self._add(node, "MONEY008")
+        if node.module == "builtins" and "float" in names:
+            self._add(node, "MONEY002")
         for alias in node.names:
             local = alias.asname or alias.name
             self._modules.pop(local, None)
@@ -237,7 +245,7 @@ class _Visitor(ast.NodeVisitor):
                 if isinstance(sub, ast.Name) and sub.id == "float":
                     self._allowed_float_names.add(id(sub))
 
-        if name == "round" and is_builtin_call:
+        if name == "round" and (is_builtin_call or isinstance(func, ast.Name)):
             self._add(node, "MONEY003")
 
         if isinstance(func, ast.Attribute) and func.attr in _ROUNDING_METHODS:
@@ -245,7 +253,7 @@ class _Visitor(ast.NodeVisitor):
             rounding = _keyword(node, "rounding")
             if rounding is None and len(node.args) > position:
                 rounding = node.args[position]
-            if not _is_half_up(rounding):
+            if not self._is_half_up(rounding):
                 self._add(node, "MONEY004")
 
         if (
@@ -258,7 +266,7 @@ class _Visitor(ast.NodeVisitor):
 
         if name in _CONTEXT_FACTORIES:
             rounding = _keyword(node, "rounding")
-            if rounding is not None and not _is_half_up(rounding):
+            if rounding is not None and not self._is_half_up(rounding):
                 self._add(node, "MONEY006")
 
         if self._is_toml_loader(func):

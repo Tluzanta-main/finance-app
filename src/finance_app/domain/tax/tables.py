@@ -21,7 +21,7 @@ from finance_app.domain.money import Money
 def _check_rate(rate: Decimal, what: str) -> Decimal:
     if type(rate) is not Decimal:
         raise TypeError(f"{what} must be a Decimal rate, got {type(rate).__name__}")
-    if not rate.is_finite() or not 0 <= rate < 1:
+    if not rate.is_finite() or rate.is_signed() or not 0 <= rate < 1:  # is_signed: no -0
         raise ValueError(f"{what} must be a rate from 0 up to (not including) 1, got {rate}")
     return rate
 
@@ -160,15 +160,18 @@ class StateRules:
             ),
         )
         _check_amount(self.personal_exemption, f"states.{code}.personal_exemption")
-        _set(
-            self,
-            "brackets",
-            _per_status(
-                self.brackets,
-                f"states.{code}.brackets",
-                lambda rows, what: _check_brackets(rows, what, allow_empty=True),
-            ),
+        brackets = _per_status(
+            self.brackets,
+            f"states.{code}.brackets",
+            lambda rows, what: _check_brackets(rows, what, allow_empty=True),
         )
+        empty = sorted(str(status) for status, rows in brackets.items() if not rows)
+        if empty and len(empty) != len(brackets):
+            raise ValueError(
+                f"states.{code}.brackets: {empty} empty but not the other statuses; empty "
+                "brackets mean 'no income tax' and must be empty for every filing status"
+            )
+        _set(self, "brackets", brackets)
 
 
 @dataclass(frozen=True, slots=True)

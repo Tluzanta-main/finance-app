@@ -10,7 +10,7 @@
 """
 
 import tomllib
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -97,6 +97,63 @@ def _unsourced_numbers(node: object, where: str, sourced: bool) -> list[str]:
         ]
     is_number = isinstance(node, int | Decimal) and not isinstance(node, bool)
     return [where] if is_number and not sourced and where != "year" else []
+
+
+def _number_paths(node: object, where: str = "") -> set[str]:
+    """Every number's dotted path, e.g. 'federal.brackets.single[6].rate' (not `year`)."""
+    if isinstance(node, dict):
+        table: dict[str, object] = node  # pyright: ignore[reportUnknownVariableType]
+        return {
+            p for k, v in table.items() for p in _number_paths(v, f"{where}.{k}" if where else k)
+        }
+    if isinstance(node, list):
+        items: list[object] = node  # pyright: ignore[reportUnknownVariableType]
+        return {p for i, v in enumerate(items) for p in _number_paths(v, f"{where}[{i}]")}
+    is_number = isinstance(node, int | Decimal) and not isinstance(node, bool)
+    return {where} if is_number and where != "year" else set()
+
+
+def _rows(prefix: str, count: int, fields: tuple[str, ...]) -> set[str]:
+    return {
+        f"{prefix}.{status}[{i}].{field}"
+        for status in ("single", "married_joint")
+        for i in range(count)
+        for field in fields
+    }
+
+
+# Numbers an oracle test recomputes from published amounts (section 3 below).
+ORACLE_COVERED_2026 = (
+    _rows("federal.brackets", 7, ("floor",))
+    | _rows("federal.brackets", 6, ("rate",))  # tax at the last floor never uses the top rate
+    | _rows("states.OK.brackets", 4, ("floor", "rate"))  # $95,000 worksheet reaches the top rate
+)
+# Numbers only the pinned tests hold: the owner's check against the source is the only check.
+PINNED_ONLY_2026 = {
+    "federal.standard_deduction.single",
+    "federal.standard_deduction.married_joint",
+    "federal.brackets.single[6].rate",
+    "federal.brackets.married_joint[6].rate",
+    "fica.social_security.rate",  # the $11,439 check uses an SSA figure that wasn't fetched
+    "fica.social_security.wage_base",
+    "fica.medicare.rate",
+    "fica.additional_medicare.rate",
+    "fica.additional_medicare.threshold.single",
+    "fica.additional_medicare.threshold.married_joint",
+    "retirement.employee_deferral_limit",
+    "states.OK.standard_deduction.single",
+    "states.OK.standard_deduction.married_joint",
+    "states.OK.personal_exemption.amount",
+}
+
+
+def test_every_2026_number_is_oracle_covered_or_listed_as_human_check_only() -> None:
+    # T02 review: the PINNED_ONLY numbers are "human check only", so a new
+    # number must be placed in one list or the other.
+    with (TABLES / "2026.toml").open("rb") as f:
+        paths = _number_paths(tomllib.load(f, parse_float=Decimal))
+    assert not ORACLE_COVERED_2026 & PINNED_ONLY_2026
+    assert paths == ORACLE_COVERED_2026 | PINNED_ONLY_2026
 
 
 @pytest.mark.parametrize("path", TABLE_FILES, ids=lambda p: p.name)
@@ -226,11 +283,16 @@ def test_oklahoma_tax_at_each_floor_matches_otc(
 
 
 def test_oklahoma_tax_on_95000_matches_the_form_511_worksheet(t2026: TaxYearTable) -> None:
-    # Form 511 packet PDF p. 35: "$4,060 plus 0.045 over $95,000" (single) and
-    # "$3,845 plus 0.045 over $95,000" (joint); the table rounds to whole dollars.
+    # Form 511 packet PDF p. 35 prints whole dollars: "Tax on $95,000: 4,060" (single) and
+    # "3,845" (joint, married filing joint / head of household). The worksheet drops the cents
+    # (3,845.50 -> 3,845), so compare with the cents truncated.
     ok = t2026.states["OK"]
-    assert tax_on(D(95_000), ok.brackets[S]) == D("4060.25")
-    assert tax_on(D(95_000), ok.brackets[J]) == D("3845.50")
+    single = tax_on(D(95_000), ok.brackets[S])
+    joint = tax_on(D(95_000), ok.brackets[J])
+    assert single.to_integral_value(rounding=ROUND_DOWN) == D(4_060)
+    assert joint.to_integral_value(rounding=ROUND_DOWN) == D(3_845)
+    # Regression pin only (worked out from the TOML, not printed in the source):
+    assert (single, joint) == (D("4060.25"), D("3845.50"))
 
 
 def test_maximum_social_security_tax_is_11439(t2026: TaxYearTable) -> None:

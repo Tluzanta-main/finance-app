@@ -199,6 +199,18 @@ def test_invalid_toml_is_a_value_error_naming_the_file(tmp_path: Path) -> None:
         ("year = 2030\n", "year = 2030\nlocal = 1\n", "top level"),
         ("[retirement]", "[retirment]", "top level"),
         ("{ floor = 10000, rate = 0.20 }", "{ floor = 10000, rat = 0.20 }", "federal.brackets"),
+        # T02 review: the threshold table and each state table check their keys too
+        (
+            "single = 200000\n",
+            "single = 200000\nhead_of_household = 200000\n",
+            r"fica\.additional_medicare\.threshold",
+        ),
+        (
+            "[states.OK.personal_exemption]",
+            f'[states.OK.local_tax]\nsource = "{OTC}"\nrate = 0.01\n\n'
+            "[states.OK.personal_exemption]",
+            r"states\.OK",
+        ),
     ],
 )
 def test_unknown_or_misspelled_keys_are_rejected(
@@ -254,6 +266,8 @@ def test_every_section_needs_a_source(tmp_path: Path) -> None:
         "https://www.irs.gov.example.com/fake",  # .gov only as a subdomain
         "irs.gov",  # not a URL
         "",
+        "https://.gov",  # T02 review: empty label before .gov
+        "https://irs..gov/x",
     ],
 )
 def test_sources_must_be_official_https_gov_urls(tmp_path: Path, url: str) -> None:
@@ -289,7 +303,10 @@ def test_amounts_must_be_whole_cents_and_not_negative(tmp_path: Path, value: str
         _load(tmp_path, text)
 
 
-@pytest.mark.parametrize("value", ['"0.062"', "1.5", "1", "-0.01", "nan", "inf", "true"])
+@pytest.mark.parametrize(
+    "value",
+    ['"0.062"', "1.5", "1", "-0.01", "nan", "inf", "true", "-0.0"],  # -0.0: T02 review
+)
 def test_rates_must_be_fractions_from_zero_to_one(tmp_path: Path, value: str) -> None:
     text = _replace("rate = 0.062", f"rate = {value}")
     with pytest.raises(ValueError, match=r"fica\.social_security"):
@@ -318,6 +335,16 @@ def test_brackets_must_be_an_array_of_tables(tmp_path: Path) -> None:
         "married_joint = [0, 0.045]",
     )
     with pytest.raises(ValueError, match=r"states\.OK\.brackets"):
+        _load(tmp_path, text)
+
+
+def test_no_income_tax_must_hold_for_both_filing_statuses(tmp_path: Path) -> None:
+    # T02 review: `married_joint = []` beside filled single brackets would zero MFJ state tax.
+    text = _replace(
+        "married_joint = [\n    { floor = 0, rate = 0.0 },\n    { floor = 6000, rate = 0.045 },\n]",
+        "married_joint = []",
+    )
+    with pytest.raises(ValueError, match=r"states\.OK"):
         _load(tmp_path, text)
 
 

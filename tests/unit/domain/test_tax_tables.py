@@ -118,7 +118,10 @@ def test_bracket_rate_must_be_a_decimal(bad: Any) -> None:
         Bracket(usd(0), bad)
 
 
-@pytest.mark.parametrize("bad", [D("-0.01"), D("1"), D("1.5"), D("NaN"), D("Infinity")])
+@pytest.mark.parametrize(
+    "bad",
+    [D("-0.01"), D("1"), D("1.5"), D("NaN"), D("Infinity"), D("-0")],  # -0: T02 review
+)
 def test_bracket_rate_must_be_a_finite_fraction(bad: Decimal) -> None:
     with pytest.raises(ValueError):
         Bracket(usd(0), bad)
@@ -148,6 +151,14 @@ def test_bracket_sequences_must_start_at_zero_and_climb(rows: tuple[Bracket, ...
         federal(by_status={S: rows, J: PROGRESSIVE})
     with pytest.raises(ValueError):
         state(by_status={S: PROGRESSIVE, J: rows})
+
+
+def test_a_state_has_income_tax_for_both_statuses_or_neither() -> None:
+    # T02 review: empty brackets mean "no income tax" only when every status is empty.
+    with pytest.raises(ValueError):
+        state(by_status={S: PROGRESSIVE, J: ()})
+    with pytest.raises(ValueError):
+        state(by_status={S: (), J: PROGRESSIVE})
 
 
 def test_federal_brackets_must_not_be_empty() -> None:
