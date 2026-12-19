@@ -81,6 +81,47 @@ class _Visitor(ast.NodeVisitor):
         self.global_only = global_only
         self.found: list[tuple[int, int, str]] = []
         self._allowed_float_names: set[int] = set()
+        self._checked_loader_calls: set[int] = set()
+        # Import aliases, so `import math as m` / `from tomllib import loads as l` are seen.
+        self._modules: dict[str, str] = {}  # local name -> module
+        self._imported: dict[str, tuple[str, str]] = {}  # local name -> (module, name)
+
+    # --- name resolution ---------------------------------------------------------------
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.asname:
+                self._modules[alias.asname] = alias.name
+            else:
+                top = alias.name.split(".")[0]
+                self._modules[top] = top
+            self._imported.pop(alias.asname or alias.name.split(".")[0], None)
+
+    def _module_of(self, node: ast.expr) -> str | None:
+        """The module a bare name refers to; a name never imported counts as itself."""
+        if not isinstance(node, ast.Name) or node.id in self._imported:
+            return None
+        return self._modules.get(node.id, node.id)
+
+    def _qualified(self, node: ast.expr) -> tuple[str, str] | None:
+        """(module, name) for `module.name`, or for a name from `from module import name`."""
+        if isinstance(node, ast.Attribute):
+            module = self._module_of(node.value)
+            return (module, node.attr) if module else None
+        if isinstance(node, ast.Name):
+            return self._imported.get(node.id)
+        return None
+
+    def _is_toml_loader(self, node: ast.expr) -> bool:
+        qualified = self._qualified(node)
+        return qualified is not None and qualified[0] == "tomllib" and qualified[1] in _TOML_LOADERS
+
+    def _is_decimal_type(self, node: ast.expr | None) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, ast.Name) and node.id == "Decimal" and node.id not in self._imported:
+            return True
+        return self._qualified(node) == ("decimal", "Decimal")
 
     def _add(self, node: ast.expr | ast.stmt, code: str) -> None:
         if self.global_only and code not in GLOBAL_CODES:
@@ -96,6 +137,12 @@ class _Visitor(ast.NodeVisitor):
     def visit_Name(self, node: ast.Name) -> None:
         if node.id == "float" and id(node) not in self._allowed_float_names:
             self._add(node, "MONEY002")
+        self._check_uncalled_loader(node)
+
+    def _check_uncalled_loader(self, node: ast.expr) -> None:
+        # A loader passed around (parse = tomllib.loads) can't have its parse_float checked.
+        if self._is_toml_loader(node) and id(node) not in self._checked_loader_calls:
+            self._add(node, "MONEY009")
 
     def _check_annotation(self, annotation: ast.expr | None) -> None:
         if annotation is None:
@@ -156,31 +203,33 @@ class _Visitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if (
-            isinstance(node.value, ast.Name)
-            and node.value.id == "math"
-            and node.attr in _MATH_ROUNDERS
-        ):
+        qualified = self._qualified(node)
+        if qualified is not None and qualified[0] == "math" and qualified[1] in _MATH_ROUNDERS:
             self._add(node, "MONEY008")
+        self._check_uncalled_loader(node)
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         names = {alias.name for alias in node.names}
         if node.module == "math" and names & _MATH_ROUNDERS:
             self._add(node, "MONEY008")
-        if node.module == "tomllib" and names & _TOML_LOADERS:
-            self._add(node, "MONEY009")
+        for alias in node.names:
+            local = alias.asname or alias.name
+            self._modules.pop(local, None)
+            if node.module:
+                self._imported[local] = (node.module, alias.name)
 
     # --- calls: MONEY002 isinstance, 003, 004, 005, 006, 009 -------------------------------
 
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
         name = _name_of(func)
-        is_builtin_call = isinstance(func, ast.Name) or (
-            isinstance(func, ast.Attribute)
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "builtins"
-        )
+        qualified = self._qualified(func)
+        if isinstance(func, ast.Name) and qualified is not None:
+            name = qualified[1]  # `from m import x as y; y()` is a call to x
+        is_builtin_call = (
+            isinstance(func, ast.Name) and (qualified is None or qualified[0] == "builtins")
+        ) or (isinstance(func, ast.Attribute) and self._module_of(func.value) == "builtins")
 
         if name == "isinstance" and is_builtin_call and len(node.args) == 2:
             # A guard that *rejects* floats is fine: isinstance(v, float).
@@ -201,7 +250,7 @@ class _Visitor(ast.NodeVisitor):
 
         if (
             name == "int"
-            and isinstance(func, ast.Name)
+            and is_builtin_call
             and node.args
             and not isinstance(node.args[0], ast.Constant)
         ):
@@ -212,14 +261,9 @@ class _Visitor(ast.NodeVisitor):
             if rounding is not None and not _is_half_up(rounding):
                 self._add(node, "MONEY006")
 
-        if (
-            isinstance(func, ast.Attribute)
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "tomllib"
-            and func.attr in _TOML_LOADERS
-        ):
-            parse_float = _keyword(node, "parse_float")
-            if parse_float is None or _name_of(parse_float) != "Decimal":
+        if self._is_toml_loader(func):
+            self._checked_loader_calls.add(id(func))
+            if not self._is_decimal_type(_keyword(node, "parse_float")):
                 self._add(node, "MONEY009")
 
         self.generic_visit(node)

@@ -1,6 +1,7 @@
 """The money lint turns ADR-0003 from prose into a deterministic check."""
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -90,6 +91,22 @@ def _write(tmp_path: Path, source: str, name: str = "bad.py") -> Path:
         ("import tomllib\nt = tomllib.loads('a = 0')\n", "MONEY009"),
         ("import tomllib\nwith open('x', 'rb') as f:\n    t = tomllib.load(f)\n", "MONEY009"),
         ("import tomllib\nt = tomllib.loads('a = 0', parse_float=float)\n", "MONEY009"),
+        # T02 (T01 finding #1): bare loaders imported from tomllib are checked at the call
+        ("from tomllib import loads\nt = loads('a = 0')\n", "MONEY009"),
+        (
+            "from tomllib import load as read_toml\n"
+            "with open('x', 'rb') as f:\n    t = read_toml(f)\n",
+            "MONEY009",
+        ),
+        # ...and a loader passed around uncalled can't be checked, so it is flagged
+        ("import tomllib\nparse = tomllib.loads\n", "MONEY009"),
+        ("from tomllib import loads\nparse = loads\n", "MONEY009"),
+        # T02 (T01 finding #2): aliased imports
+        ("import tomllib as toml\nt = toml.loads('a = 0')\n", "MONEY009"),
+        ("import math as m\nx = m.floor(7)\n", "MONEY008"),
+        ("import math as m\nx = m.trunc(7)\n", "MONEY008"),
+        ("import builtins as b\nz = b.round(7)\n", "MONEY003"),
+        ("from builtins import round as r\nz = r(7)\n", "MONEY003"),
     ],
 )
 def test_each_rule_fails_with_a_fix_hint(tmp_path: Path, source: str, code: str) -> None:
@@ -122,7 +139,20 @@ def test_correct_code_passes(tmp_path: Path) -> None:
         "def guard(v: object) -> bool:\n"
         "    return isinstance(v, float) or isinstance(v, (int, float))\n"
         "t = tomllib.loads('a = 0.22', parse_float=Decimal)\n"
-        "label = 'float'\n",
+        "label = 'float'\n"
+        # T02: bare and aliased loaders with parse_float=Decimal are fine (T01 finding #1, #2)
+        "from tomllib import loads\n"
+        "from tomllib import load as read_toml\n"
+        "import tomllib as toml\n"
+        "from decimal import Decimal as Dec\n"
+        "t1 = loads('a = 0.22', parse_float=Decimal)\n"
+        "t2 = toml.loads('a = 0.22', parse_float=decimal.Decimal)\n"
+        "t3 = tomllib.loads('a = 0.22', parse_float=Dec)\n"
+        "with open('x', 'rb') as fh:\n"
+        "    t4 = read_toml(fh, parse_float=Decimal)\n"
+        # a name that merely shadows a module is not that module
+        "import statistics as math\n"
+        "s = math.median([1, 2])\n",
         name="good.py",
     )
     result = _lint(good)
@@ -151,6 +181,47 @@ def test_default_run_covers_domain_services_and_the_rest_of_src_and_is_clean() -
     assert result.returncode == 0, result.stdout
     for part in ("domain", "services", "global rules"):
         assert part in result.stdout, result.stdout
+
+
+def test_default_run_scans_every_file_in_src() -> None:
+    # T01 finding #4: the summary must count real files, not pass with 0 scanned.
+    src = ROOT / "src" / "finance_app"
+    all_rule = [p for d in ("domain", "services") for p in (src / d).rglob("*.py")]
+    global_only = [p for p in src.rglob("*.py") if p not in set(all_rule)]
+    assert all_rule, "no domain/services files found"
+    assert any(p.name == "tax_tables.py" for p in global_only), "loader not in the global scan"
+    match = re.search(
+        r"all rules on (\d+) files .*global rules on (\d+) more files", _lint().stdout
+    )
+    assert match, "summary format changed"
+    assert (int(match[1]), int(match[2])) == (len(all_rule), len(global_only))
+
+
+def test_default_run_applies_global_rules_outside_domain_and_services(tmp_path: Path) -> None:
+    # T01 finding #4: plant a violation in an adapters/ tree and run the default (no-path) scan.
+    src = tmp_path / "finance_app"
+    for part in ("domain", "services", "adapters"):
+        (src / part).mkdir(parents=True)
+        (src / part / "__init__.py").write_text("", encoding="utf-8")
+    (src / "adapters" / "loader.py").write_text(
+        "import tomllib\nplaid_amount = 12.5\nt = tomllib.loads('a = 0.22')\n", encoding="utf-8"
+    )
+    code = (
+        "import sys; from pathlib import Path; sys.path.insert(0, 'scripts'); "
+        "import money_lint as m; m.SRC = Path(sys.argv[1]); "
+        "m.ALL_RULE_TARGETS = [m.SRC / 'domain', m.SRC / 'services']; sys.exit(m.main([]))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(src)],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=ROOT,
+    )
+    assert result.returncode == 1, result.stdout
+    assert "loader.py:3:" in result.stdout
+    assert "MONEY009" in result.stdout
+    assert "MONEY001" not in result.stdout  # adapters may hold outside floats (Plaid)
 
 
 def test_lint_imports_survives_output_to_the_null_device() -> None:
