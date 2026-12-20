@@ -460,6 +460,21 @@ def test_result_is_read_only() -> None:
     result = compute_household_tax([person()], S, TABLE)
     with pytest.raises(TypeError):
         result.per_person[B] = result.combined  # pyright: ignore[reportIndexIssue]
+    with pytest.raises(TypeError):  # T03 review round 2: the monthly result too
+        result.monthly().per_person[B] = result.combined  # pyright: ignore[reportIndexIssue]
+
+
+def test_people_must_be_person_tax_input() -> None:
+    # T03 review round 2: a bad element is a TypeError naming the type, not an AttributeError
+    with pytest.raises(TypeError, match="PersonTaxInput"):
+        compute_household_tax([person(A), "x"], S, TABLE)  # pyright: ignore[reportArgumentType]
+
+
+def test_a_one_shot_iterator_of_people_is_taxed_not_silently_dropped() -> None:
+    # T03 review round 2: checking the people used up a generator, so it came back as zero tax
+    listed = compute_household_tax([person(A), person(B)], S, TABLE)
+    once = compute_household_tax(iter([person(A), person(B)]), S, TABLE)  # pyright: ignore[reportArgumentType]
+    assert once == listed
 
 
 # --- properties --------------------------------------------------------------------------------

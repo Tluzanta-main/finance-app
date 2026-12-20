@@ -253,6 +253,7 @@ def compute_household_tax(
 
     Raises ValueError for MARRIED_JOINT with different states, or a state missing from `table`.
     """
+    people = tuple(people)  # read once: a one-shot iterator must not be used up by the checks
     _check_household(people, status, table)
     # A fixed order, so a half-cent tie in a joint split always goes to the same person (the
     # lower user_id) however the caller lists them.
