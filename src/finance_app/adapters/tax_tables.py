@@ -1,7 +1,8 @@
 """Load tax_tables/<year>.toml into domain TaxYearTable objects (ADR-0004).
 
 The file is read strictly, so a typo fails loudly instead of becoming a tax number:
-- every section needs `source`, an https:// URL on a .gov site that states its numbers;
+- every section needs `source`, an https:// URL on a .gov site that states its numbers
+  (a plain host name: no userinfo, backslashes, spaces or malformed labels);
 - unknown and missing keys are errors (a misspelled `maried_joint` is not silently ignored);
 - amounts are TOML integers or decimals in whole cents; table data is never rounded;
 - numbers are parsed as Decimal (`parse_float=Decimal`, money lint MONEY009), never float.
@@ -10,6 +11,7 @@ Range checks (rates in [0, 1), climbing brackets, ...) live in the domain types.
 
 from __future__ import annotations
 
+import re
 import tomllib
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
@@ -29,6 +31,8 @@ from finance_app.domain.tax.tables import (
 )
 
 _STATUS_KEYS = frozenset(str(status) for status in FilingStatus)
+# One DNS label: letters, digits and inner hyphens (urlsplit lowercases the host).
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
 _SOURCE_HINT = "the official https://….gov page that states these numbers (ADR-0004)"
 
 
@@ -79,7 +83,14 @@ def _check_source(value: object) -> str:
         raise ValueError(f"`source` must be a string: {_SOURCE_HINT}")
     parts = urlsplit(value)
     labels = (parts.hostname or "").split(".")
-    official = len(labels) >= 2 and all(labels) and labels[-1] == "gov"
+    official = (
+        len(labels) >= 2
+        and all(_HOST_LABEL.fullmatch(label) for label in labels)
+        and labels[-1] == "gov"
+        # A browser reads `\` as `/`, and userinfo (`user@`) hides the real host from a reader.
+        and "\\" not in value
+        and "@" not in parts.netloc
+    )
     if parts.scheme != "https" or not official:
         raise ValueError(f"`source` {value!r} is not {_SOURCE_HINT}")
     return value

@@ -30,7 +30,8 @@ FIX = {
     "MONEY005": "int() truncates toward zero. Use Money.from_decimal / scale / monthly to get "
     "cents; int() is allowed only on a literal.",
     "MONEY006": "changes the decimal context's rounding away from ROUND_HALF_UP.",
-    "MONEY007": "/ or // on cents gives a float or floors. Use Money.scale / monthly.",
+    "MONEY007": "/, //, % or divmod on cents gives a float or floors. Use Money.scale / "
+    "monthly / allocate.",
     "MONEY008": "math.floor/ceil/trunc do not round half up. Use Money methods.",
     "MONEY009": "TOML floats. Use tomllib.load/loads(..., parse_float=Decimal) so tax numbers "
     "stay exact.",
@@ -46,6 +47,7 @@ _ROUNDING_METHODS = {
 _CONTEXT_FACTORIES = {"Context", "localcontext"}
 _MATH_ROUNDERS = {"floor", "ceil", "trunc"}
 _TOML_LOADERS = {"load", "loads"}
+_CENTS_DIVISIONS = (ast.Div, ast.FloorDiv, ast.Mod)
 
 
 def _name_of(node: ast.expr) -> str | None:
@@ -141,6 +143,11 @@ class _Visitor(ast.NodeVisitor):
     def visit_Name(self, node: ast.Name) -> None:
         if node.id == "float" and id(node) not in self._allowed_float_names:
             self._add(node, "MONEY002")
+        imported = self._imported.get(node.id)
+        resolved = imported[1] if imported else node.id
+        if resolved == "round" and isinstance(node.ctx, ast.Load):
+            # round passed around uncalled (map(round, xs), r = round) still rounds half even
+            self._add(node, "MONEY003")
         self._check_uncalled_loader(node)
 
     def _check_uncalled_loader(self, node: ast.expr) -> None:
@@ -195,13 +202,23 @@ class _Visitor(ast.NodeVisitor):
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         self._check_rounding_assignment([node.target], None)
+        if isinstance(node.op, _CENTS_DIVISIONS) and (
+            _is_cents(node.target) or _is_cents(node.value)
+        ):
+            self._add(node, "MONEY007")
         self.generic_visit(node)
 
     # --- MONEY007 / MONEY008 -------------------------------------------------------------
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        if isinstance(node.op, ast.Div | ast.FloorDiv) and (
-            _is_cents(node.left) or _is_cents(node.right)
+        is_formatting = isinstance(node.op, ast.Mod) and (
+            isinstance(node.left, ast.JoinedStr)
+            or (isinstance(node.left, ast.Constant) and isinstance(node.left.value, str))
+        )
+        if (
+            isinstance(node.op, _CENTS_DIVISIONS)
+            and not is_formatting
+            and (_is_cents(node.left) or _is_cents(node.right))
         ):
             self._add(node, "MONEY007")
         self.generic_visit(node)
@@ -212,6 +229,14 @@ class _Visitor(ast.NodeVisitor):
             self._add(node, "MONEY008")
         if qualified == ("builtins", "float"):
             self._add(node, "MONEY002")
+        if (
+            node.attr == "round"
+            and isinstance(node.value, ast.Name)
+            and node.value.id in self._modules
+            and node.value.id not in self._imported
+        ):
+            # np.round / builtins.round, called or not: module-level rounding is half even
+            self._add(node, "MONEY003")
         self._check_uncalled_loader(node)
         self.generic_visit(node)
 
@@ -268,6 +293,9 @@ class _Visitor(ast.NodeVisitor):
             rounding = _keyword(node, "rounding")
             if rounding is not None and not self._is_half_up(rounding):
                 self._add(node, "MONEY006")
+
+        if name == "divmod" and is_builtin_call and any(_is_cents(arg) for arg in node.args):
+            self._add(node, "MONEY007")
 
         if self._is_toml_loader(func):
             self._checked_loader_calls.add(id(func))

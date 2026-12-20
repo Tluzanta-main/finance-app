@@ -19,6 +19,7 @@ import re
 import tomllib
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlsplit
 
 import pytest
@@ -359,13 +360,19 @@ def _toml_value(value: object) -> str:
 def _to_toml(table: dict[str, object], header: str = "") -> str:
     """Just enough TOML writing for a tax table: [dotted.headers], scalars, arrays of tables."""
     scalars = {k: v for k, v in table.items() if not isinstance(v, dict)}
-    children = {k: v for k, v in table.items() if isinstance(v, dict)}
     text = f"[{header}]\n" if header and scalars else ""
     text += "".join(f"{k} = {_toml_value(v)}\n" for k, v in scalars.items())
-    for key, child in children.items():
-        sub: dict[str, object] = child  # pyright: ignore[reportAssignmentType]
-        text += "\n" + _to_toml(sub, f"{header}.{key}" if header else key)
+    for key, value in table.items():
+        if isinstance(value, dict):
+            sub = cast("dict[str, object]", value)
+            text += "\n" + _to_toml(sub, f"{header}.{key}" if header else key)
     return text
+
+
+def _child(node: object, part: str) -> object:
+    if isinstance(node, list):
+        return cast("list[object]", node)[int(part)]
+    return cast("dict[str, object]", node)[part]
 
 
 def _bumped(raw: dict[str, object], path: str) -> dict[str, object]:
@@ -375,10 +382,13 @@ def _bumped(raw: dict[str, object], path: str) -> dict[str, object]:
     *parents, last = re.findall(r"[^.\[\]]+", path)
     node: object = copy
     for part in parents:
-        node = node[int(part)] if isinstance(node, list) else node[part]  # type: ignore[index]
-    container: dict[str, object] = node  # pyright: ignore[reportAssignmentType]
+        node = _child(node, part)
+    container = cast("dict[str, object]", node)
     value = container[last]
-    container[last] = value + D("0.001") if isinstance(value, Decimal) else value + 1  # type: ignore[operator]
+    if isinstance(value, Decimal):
+        container[last] = value + D("0.001")
+    else:
+        container[last] = cast(int, value) + 1
     return copy
 
 

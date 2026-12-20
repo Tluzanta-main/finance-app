@@ -144,7 +144,8 @@ def _write(tmp_path: Path, source: str, name: str = "bad.py") -> Path:
             "MONEY007",
         ),
         (
-            "import builtins\ndef f(m: object) -> object:\n    return builtins.divmod(m.cents, 2)  # type: ignore\n",
+            "import builtins\n"
+            "def f(m: object) -> object:\n    return builtins.divmod(m.cents, 2)  # type: ignore\n",
             "MONEY007",
         ),
         ("def f(m: object, c: int) -> None:\n    c //= m.cents  # type: ignore\n", "MONEY007"),

@@ -520,7 +520,7 @@ def test_traditional_never_owes_more_income_tax_than_roth_and_fica_is_the_same(
 def test_single_federal_tax_matches_the_exact_oracle(
     raw: tuple[int, Decimal, RetirementType],
 ) -> None:
-    gross, pct, kind = raw
+    gross, _, kind = raw
     result = compute_household_tax(_people([raw]), S, TABLE).combined
     wages = gross - (result.retirement.cents if kind is TRAD else 0)
     taxable = wages - TABLE.federal.standard_deduction[S].cents
@@ -531,8 +531,12 @@ def test_single_federal_tax_matches_the_exact_oracle(
 # --- ADR-0004: the engine holds no tax numbers ---------------------------------------------
 
 
+# Integers the engine may spell out: they are structure, not tax rules.
+STRUCTURAL_NUMBERS = {0, 1, 2}  # 2: a joint return has exactly two people
+
+
 def _numbers_in(path: Path) -> list[str]:
-    """Numeric literals other than 0 and 1, and string arguments to Decimal(...)."""
+    """Numeric literals not in STRUCTURAL_NUMBERS, and string arguments to Decimal(...)."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[str] = []
     for node in ast.walk(tree):
@@ -540,7 +544,7 @@ def _numbers_in(path: Path) -> list[str]:
             isinstance(node, ast.Constant)
             and isinstance(node.value, int | float)
             and not isinstance(node.value, bool)
-            and node.value not in (0, 1)
+            and node.value not in STRUCTURAL_NUMBERS
         ):
             found.append(f"line {node.lineno}: {node.value!r}")
         if (
@@ -561,5 +565,5 @@ def test_engine_has_no_tax_numbers() -> None:
 
 def test_the_number_finder_finds_numbers(tmp_path: Path) -> None:
     bad = tmp_path / "bad.py"
-    bad.write_text("RATE = Decimal('0.062')\nBASE = 184500\nok = 1\n", encoding="utf-8")
-    assert _numbers_in(bad) == ["line 1: Decimal(...)", "line 2: 184500"]
+    bad.write_text("RATE = Decimal('0.062')\nBASE = 184500\nok = 1\nrate = 0.5\n", encoding="utf-8")
+    assert _numbers_in(bad) == ["line 1: Decimal(...)", "line 2: 184500", "line 4: 0.5"]
