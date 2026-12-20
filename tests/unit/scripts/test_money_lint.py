@@ -126,6 +126,29 @@ def _write(tmp_path: Path, source: str, name: str = "bad.py") -> Path:
             "with lc(rounding=ROUND_FLOOR): pass\n",
             "MONEY006",
         ),
+        # T03 (T02 finding #1): round reached through a module attribute or passed uncalled
+        ("import numpy as np\nz = np.round(7)\n", "MONEY003"),
+        ("import numpy\nz = numpy.round(7)\n", "MONEY003"),
+        ("xs = list(map(round, [1, 2]))\n", "MONEY003"),
+        ("r = round\nz = r(7)\n", "MONEY003"),
+        ("import builtins\nr = builtins.round\n", "MONEY003"),
+        ("from builtins import round as rnd\nr = rnd\n", "MONEY003"),
+        # T03 (T01 finding #5): % and divmod on cents floor silently
+        ("def f(m: object) -> object:\n    return m.cents % 12  # type: ignore\n", "MONEY007"),
+        (
+            "def f(m: object) -> object:\n    return divmod(m.cents, 12)  # type: ignore\n",
+            "MONEY007",
+        ),
+        (
+            "def f(m: object) -> object:\n    return divmod(10**6, m.cents)  # type: ignore\n",
+            "MONEY007",
+        ),
+        (
+            "import builtins\ndef f(m: object) -> object:\n    return builtins.divmod(m.cents, 2)  # type: ignore\n",
+            "MONEY007",
+        ),
+        ("def f(m: object, c: int) -> None:\n    c //= m.cents  # type: ignore\n", "MONEY007"),
+        ("def f(m: object, c: int) -> None:\n    c %= m.cents  # type: ignore\n", "MONEY007"),
     ],
 )
 def test_each_rule_fails_with_a_fix_hint(tmp_path: Path, source: str, code: str) -> None:
@@ -174,7 +197,16 @@ def test_correct_code_passes(tmp_path: Path) -> None:
         "s = math.median([1, 2])\n"
         # T02 review: an aliased ROUND_HALF_UP is still half up
         "from decimal import ROUND_HALF_UP as UP\n"
-        "u = Decimal('1.005').quantize(Decimal('0.01'), rounding=UP)\n",
+        "u = Decimal('1.005').quantize(Decimal('0.01'), rounding=UP)\n"
+        # T03: % and divmod on plain ints, %-formatting of cents, and .round on a local object
+        # (not an imported module) are fine
+        "parity = 7 % 2\n"
+        "q, rem = divmod(7, 2)\n"
+        "def show(m: object) -> str:\n"
+        "    return '%d cents' % m.cents  # type: ignore\n"
+        "def rounded_score(score: object) -> object:\n"
+        "    return score.round  # type: ignore\n"
+        "rounding_mode = 'round'\n",
         name="good.py",
     )
     result = _lint(good)

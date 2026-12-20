@@ -347,3 +347,61 @@ def test_monthly_agrees_with_quantize(cents: int) -> None:
 @given(money_st)
 def test_monthly_is_within_half_a_cent_of_a_twelfth(m: Money) -> None:
     assert abs(m.monthly().cents * 12 - m.cents) <= 6
+
+
+# --- allocate (T03: splitting a joint tax between partners) ---------------------------
+
+
+def test_allocate_splits_in_proportion_and_sums_exactly() -> None:
+    assert Money(1000).allocate([Money(1), Money(1)]) == (Money(500), Money(500))
+    # 100 / 3: cumulative rounding gives 33, 67 - 33, 100 - 67
+    assert Money(100).allocate([Money(1)] * 3) == (Money(33), Money(34), Money(33))
+
+
+def test_allocate_the_joint_federal_tax_of_the_stand_in_scenario() -> None:
+    # $14,680.00 split $85,000 : $62,000 -> 8,488.4354... and 6,191.5646... (T03)
+    parts = Money(1_468_000).allocate([Money(8_500_000), Money(6_200_000)])
+    assert parts == (Money(848_844), Money(619_156))
+
+
+def test_allocate_rounds_half_up_and_keeps_the_total() -> None:
+    assert Money(1).allocate([Money(1), Money(1)]) == (Money(1), ZERO)
+    assert Money(-1).allocate([Money(1), Money(1)]) == (Money(-1), ZERO)
+    assert Money(3).allocate([Money(1), Money(1)]) == (Money(2), Money(1))
+
+
+def test_allocate_gives_nothing_to_a_zero_weight() -> None:
+    assert Money(100).allocate([ZERO, Money(5), ZERO]) == (ZERO, Money(100), ZERO)
+
+
+def test_allocate_zero_over_zero_weights_is_zero() -> None:
+    assert ZERO.allocate([ZERO, ZERO]) == (ZERO, ZERO)
+
+
+def test_allocate_rejects_bad_weights() -> None:
+    with pytest.raises(ValueError, match="weight"):
+        Money(100).allocate([ZERO, ZERO])  # nothing to split by
+    with pytest.raises(ValueError, match="weight"):
+        Money(100).allocate([Money(-1), Money(2)])
+    with pytest.raises(ValueError, match="weight"):
+        Money(100).allocate([])
+    with pytest.raises(TypeError):
+        Money(100).allocate([1, 2])  # pyright: ignore[reportArgumentType]
+
+
+weights_st = st.lists(st.integers(min_value=0, max_value=10**12), min_size=1, max_size=5).filter(
+    lambda ws: sum(ws) > 0
+)
+
+
+@given(cents_st, weights_st)
+def test_allocate_sums_exactly_and_each_part_is_within_a_cent_of_its_share(
+    cents: int, weights: list[int]
+) -> None:
+    parts = Money(cents).allocate([Money(w) for w in weights])
+    total = sum(weights)
+    assert len(parts) == len(weights)
+    assert sum(p.cents for p in parts) == cents
+    for part, weight in zip(parts, weights, strict=True):
+        # |part - cents * weight / total| < 1 cent, in integers
+        assert abs(part.cents * total - cents * weight) < total

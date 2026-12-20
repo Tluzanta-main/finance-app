@@ -4,11 +4,18 @@
    independent of the loader's schema, so a future section can't slip in unsourced).
 2. tax_tables/2026.toml holds the published 2026 numbers. Each check names the document and page it
    comes from, so a human can verify it (T02 is a human gate).
-3. Independent oracles: the sources also publish *derived* amounts (tax at each bracket floor, the
-   maximum Social Security tax, tax on $95,000). Recomputing those from the TOML's floors and rates
-   catches a mistyped floor or rate even when the pinned value was mistyped the same way.
+3. Independent oracles: the sources also publish *derived* amounts (tax at each bracket floor,
+   tax on $95,000). Recomputing those from the TOML's floors and rates catches a mistyped floor or
+   rate even when the pinned value was mistyped the same way. (The SSA's maximum Social Security
+   tax is a human check only: that page wasn't fetched.)
+4. The split of 2026 numbers into ORACLE_COVERED_2026 and PINNED_ONLY_2026 is checked by mutation
+   (T03, T02 finding #4): each number is bumped in a temp copy; an oracle-covered one must be
+   refused at load or fail an oracle, a pinned-only one must pass every oracle.
 """
 
+import copy as copy_module
+import json
+import re
 import tomllib
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
@@ -250,47 +257,74 @@ def test_2026_oklahoma(t2026: TaxYearTable) -> None:
 
 # --- 3. independent oracles: amounts the sources publish ------------------------------------
 
+# "The Tax Is: $X plus N% of the excess over $floor", Rev. Proc. 2025-32 Tables 3 and 1.
+FEDERAL_TAX_AT_FLOORS = {
+    S: ["0", "1240", "5800", "17966", "41024", "58448", "192979.25"],
+    J: ["0", "2480", "11600", "35932", "82048", "116896", "206583.50"],
+}
+# "Pay" column of the OTC ELF Handbook TY2026 bracket tables, PDF p. 6.
+OKLAHOMA_TAX_AT_FLOORS = {
+    S: ["0", "0", "28.75", "109.25"],
+    J: ["0", "0", "57.50", "218.50"],
+}
+# Form 511 packet PDF p. 35 prints whole dollars: "Tax on $95,000: 4,060" (single) and "3,845"
+# (married filing joint / head of household). The worksheet drops the cents (3,845.50 -> 3,845).
+OKLAHOMA_TAX_ON_95000 = {S: D(4_060), J: D(3_845)}
 
-@pytest.mark.parametrize(
-    ("status", "published"),
-    [
-        # "The Tax Is: $X plus N% of the excess over $floor", Rev. Proc. 2025-32 Tables 3 and 1.
-        (S, ["0", "1240", "5800", "17966", "41024", "58448", "192979.25"]),
-        (J, ["0", "2480", "11600", "35932", "82048", "116896", "206583.50"]),
-    ],
-)
+
+def oracle_failures(table: TaxYearTable) -> list[str]:
+    """Every published amount the table fails to reproduce; [] when all hold.
+
+    Only amounts read from a fetched source count as oracles. The SSA's $11,439 maximum
+    Social Security tax is not one: ssa.gov refused automated fetches, so it stays a human check
+    (test_maximum_social_security_tax_is_11439) and the two Social Security numbers stay in
+    PINNED_ONLY_2026.
+    """
+    failures: list[str] = []
+    for status, published in FEDERAL_TAX_AT_FLOORS.items():
+        brackets = table.federal.brackets[status]
+        computed = [tax_on(b.floor.to_decimal(), brackets) for b in brackets]
+        if computed != [D(p) for p in published]:
+            failures.append(f"federal tax at the {status} floors: {computed}")
+    ok = table.states["OK"]
+    for status, published in OKLAHOMA_TAX_AT_FLOORS.items():
+        brackets = ok.brackets[status]
+        computed = [tax_on(b.floor.to_decimal(), brackets) for b in brackets]
+        if computed != [D(p) for p in published]:
+            failures.append(f"Oklahoma tax at the {status} floors: {computed}")
+    for status, printed in OKLAHOMA_TAX_ON_95000.items():
+        tax = tax_on(D(95_000), ok.brackets[status]).to_integral_value(rounding=ROUND_DOWN)
+        if tax != printed:
+            failures.append(f"Oklahoma tax on $95,000 ({status}): {tax}, printed {printed}")
+    return failures
+
+
+def test_the_2026_table_reproduces_every_published_amount(t2026: TaxYearTable) -> None:
+    assert oracle_failures(t2026) == []
+
+
+@pytest.mark.parametrize("status", [S, J])
 def test_federal_tax_at_each_floor_matches_rev_proc(
-    t2026: TaxYearTable, status: FilingStatus, published: list[str]
+    t2026: TaxYearTable, status: FilingStatus
 ) -> None:
     brackets = t2026.federal.brackets[status]
     computed = [tax_on(b.floor.to_decimal(), brackets) for b in brackets]
-    assert computed == [D(p) for p in published]
+    assert computed == [D(p) for p in FEDERAL_TAX_AT_FLOORS[status]]
 
 
-@pytest.mark.parametrize(
-    ("status", "published"),
-    [
-        # "Pay" column of the OTC ELF Handbook TY2026 bracket tables, PDF p. 6.
-        (S, ["0", "0", "28.75", "109.25"]),
-        (J, ["0", "0", "57.50", "218.50"]),
-    ],
-)
-def test_oklahoma_tax_at_each_floor_matches_otc(
-    t2026: TaxYearTable, status: FilingStatus, published: list[str]
-) -> None:
+@pytest.mark.parametrize("status", [S, J])
+def test_oklahoma_tax_at_each_floor_matches_otc(t2026: TaxYearTable, status: FilingStatus) -> None:
     brackets = t2026.states["OK"].brackets[status]
-    assert [tax_on(b.floor.to_decimal(), brackets) for b in brackets] == [D(p) for p in published]
+    computed = [tax_on(b.floor.to_decimal(), brackets) for b in brackets]
+    assert computed == [D(p) for p in OKLAHOMA_TAX_AT_FLOORS[status]]
 
 
 def test_oklahoma_tax_on_95000_matches_the_form_511_worksheet(t2026: TaxYearTable) -> None:
-    # Form 511 packet PDF p. 35 prints whole dollars: "Tax on $95,000: 4,060" (single) and
-    # "3,845" (joint, married filing joint / head of household). The worksheet drops the cents
-    # (3,845.50 -> 3,845), so compare with the cents truncated.
     ok = t2026.states["OK"]
     single = tax_on(D(95_000), ok.brackets[S])
     joint = tax_on(D(95_000), ok.brackets[J])
-    assert single.to_integral_value(rounding=ROUND_DOWN) == D(4_060)
-    assert joint.to_integral_value(rounding=ROUND_DOWN) == D(3_845)
+    assert single.to_integral_value(rounding=ROUND_DOWN) == OKLAHOMA_TAX_ON_95000[S]
+    assert joint.to_integral_value(rounding=ROUND_DOWN) == OKLAHOMA_TAX_ON_95000[J]
     # Regression pin only (worked out from the TOML, not printed in the source):
     assert (single, joint) == (D("4060.25"), D("3845.50"))
 
@@ -301,3 +335,87 @@ def test_maximum_social_security_tax_is_11439(t2026: TaxYearTable) -> None:
     # figure is for the human check; 184,500 x 6.2% = 11,439 exactly.
     fica = t2026.fica
     assert fica.ss_wage_base.scale(fica.ss_rate) == usd(11_439)
+
+
+# --- 4. the oracle / pinned-only split is true, not just a list (T02 finding #4) -------------
+
+
+def _toml_value(value: object) -> str:
+    if isinstance(value, str):
+        return json.dumps(value)  # a JSON string of plain text is a TOML basic string
+    if isinstance(value, bool):
+        raise TypeError("tax tables hold no booleans")
+    if isinstance(value, int | Decimal):
+        return str(value)
+    if isinstance(value, dict):
+        table: dict[str, object] = value  # pyright: ignore[reportUnknownVariableType]
+        return "{ " + ", ".join(f"{k} = {_toml_value(v)}" for k, v in table.items()) + " }"
+    if isinstance(value, list):
+        items: list[object] = value  # pyright: ignore[reportUnknownVariableType]
+        return "[" + ", ".join(_toml_value(v) for v in items) + "]"
+    raise TypeError(f"unexpected TOML value {value!r}")
+
+
+def _to_toml(table: dict[str, object], header: str = "") -> str:
+    """Just enough TOML writing for a tax table: [dotted.headers], scalars, arrays of tables."""
+    scalars = {k: v for k, v in table.items() if not isinstance(v, dict)}
+    children = {k: v for k, v in table.items() if isinstance(v, dict)}
+    text = f"[{header}]\n" if header and scalars else ""
+    text += "".join(f"{k} = {_toml_value(v)}\n" for k, v in scalars.items())
+    for key, child in children.items():
+        sub: dict[str, object] = child  # pyright: ignore[reportAssignmentType]
+        text += "\n" + _to_toml(sub, f"{header}.{key}" if header else key)
+    return text
+
+
+def _bumped(raw: dict[str, object], path: str) -> dict[str, object]:
+    """A deep copy of `raw` with the number at `path` raised: floors and amounts by $1, rates
+    by 0.001 (0.1 percentage point)."""
+    copy: dict[str, object] = copy_module.deepcopy(raw)
+    *parents, last = re.findall(r"[^.\[\]]+", path)
+    node: object = copy
+    for part in parents:
+        node = node[int(part)] if isinstance(node, list) else node[part]  # type: ignore[index]
+    container: dict[str, object] = node  # pyright: ignore[reportAssignmentType]
+    value = container[last]
+    container[last] = value + D("0.001") if isinstance(value, Decimal) else value + 1  # type: ignore[operator]
+    return copy
+
+
+def _caught(raw: dict[str, object], tmp_path: Path) -> bool:
+    """True if the table refuses to load or an oracle fails."""
+    (tmp_path / "2026.toml").write_text(_to_toml(raw), encoding="utf-8")
+    try:
+        table = TomlTaxTableProvider(tmp_path).for_year(2026)
+    except ValueError:
+        return True
+    return bool(oracle_failures(table))
+
+
+@pytest.fixture(scope="module")
+def raw_2026() -> dict[str, object]:
+    with (TABLES / "2026.toml").open("rb") as f:
+        return tomllib.load(f, parse_float=Decimal)
+
+
+def test_the_toml_writer_round_trips_the_real_table(
+    raw_2026: dict[str, object], t2026: TaxYearTable, tmp_path: Path
+) -> None:
+    (tmp_path / "2026.toml").write_text(_to_toml(raw_2026), encoding="utf-8")
+    assert TomlTaxTableProvider(tmp_path).for_year(2026) == t2026
+    assert not _caught(raw_2026, tmp_path)
+
+
+@pytest.mark.parametrize("path", sorted(ORACLE_COVERED_2026))
+def test_each_oracle_covered_number_is_caught_when_changed(
+    raw_2026: dict[str, object], path: str, tmp_path: Path
+) -> None:
+    assert _caught(_bumped(raw_2026, path), tmp_path), f"{path} changed and no oracle noticed"
+
+
+@pytest.mark.parametrize("path", sorted(PINNED_ONLY_2026))
+def test_each_pinned_only_number_really_has_no_oracle(
+    raw_2026: dict[str, object], path: str, tmp_path: Path
+) -> None:
+    # If this fails, an oracle now covers the number: move it to ORACLE_COVERED_2026.
+    assert not _caught(_bumped(raw_2026, path), tmp_path), f"{path} is caught by an oracle"

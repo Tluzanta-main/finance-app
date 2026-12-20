@@ -6,6 +6,7 @@ fractional cents. The numbers below are made up (year 2030); the real file is te
 test_tax_table_files.py.
 """
 
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -268,10 +269,17 @@ def test_every_section_needs_a_source(tmp_path: Path) -> None:
         "",
         "https://.gov",  # T02 review: empty label before .gov
         "https://irs..gov/x",
+        # T02 finding #3 (T03): hosts that are not a plain gov host name
+        "https://evil.com\\.gov/x",  # browsers read \\ as /: the host is evil.com
+        "https://evil.com\\@irs.gov/x",
+        "https://evil com.gov/x",  # whitespace in the host
+        "https://-.gov",  # a label can't start or end with a hyphen
+        "https://user:pw@irs.gov/x",  # userinfo can hide the real host from a reader
     ],
 )
 def test_sources_must_be_official_https_gov_urls(tmp_path: Path, url: str) -> None:
-    text = _replace(f'[retirement]\nsource = "{IRS}"', f'[retirement]\nsource = "{url}"')
+    # json.dumps escapes the URL as a TOML basic string, so a backslash reaches the loader
+    text = _replace(f'[retirement]\nsource = "{IRS}"', f"[retirement]\nsource = {json.dumps(url)}")
     with pytest.raises(ValueError, match=r"retirement.*source"):
         _load(tmp_path, text)
 
