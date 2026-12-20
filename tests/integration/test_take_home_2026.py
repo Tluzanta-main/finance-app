@@ -84,7 +84,7 @@ def test_scenario_single_monthly(single: HouseholdTaxResult) -> None:
     assert single.per_person[PARTNER].monthly() == breakdown(
         "5166.67", 310, "438.33", "187.04", "320.33", "74.92", 0, "3836.05"
     )
-    assert single.combined.monthly() == breakdown(
+    assert single.monthly().combined == breakdown(
         12_250, "1089.17", "1260.83", "460.33", "759.50", "177.63", 0, "8502.54"
     )
 
@@ -123,7 +123,7 @@ def test_scenario_joint_monthly(joint: HouseholdTaxResult) -> None:
     assert joint.per_person[PARTNER].monthly() == breakdown(
         "5166.67", 310, "515.96", "194.15", "320.33", "74.92", 0, "3751.31"
     )
-    assert joint.combined.monthly() == breakdown(
+    assert joint.monthly().combined == breakdown(
         12_250, "1089.17", "1223.33", "460.33", "759.50", "177.63", 0, "8540.04"
     )
 
@@ -157,6 +157,19 @@ def test_traditional_401k_lowers_federal_and_oklahoma_but_not_fica(t2026: TaxYea
     assert result.combined == breakdown(
         85_000, 9_350, 7_813, "2858.75", 5_270, "1232.50", 0, "58475.75"
     )
+
+
+def test_joint_additional_medicare_is_not_lowered_by_a_traditional_401k(
+    t2026: TaxYearTable,
+) -> None:
+    # T03 review: $150,000 at 10% traditional + $120,000 Roth, married filing jointly.
+    # Medicare wages 270,000 (the 401k doesn't lower FICA): (270,000 - 250,000) x 0.9% = 180.00,
+    # split by gross 150 : 120 -> 100.00 / 80.00.
+    pair = [one(150_000, "0.10", TRAD, uid=ME), one(120_000, "0", uid=PARTNER)]
+    joint = compute_household_tax(pair, J, t2026)
+    assert joint.per_person[ME].additional_medicare == usd(100)
+    assert joint.per_person[PARTNER].additional_medicare == usd(80)
+    assert joint.per_person[ME].medicare == usd(2_175)  # 150,000 x 1.45%
 
 
 def test_joint_additional_medicare_on_combined_wages(t2026: TaxYearTable) -> None:

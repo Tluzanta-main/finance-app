@@ -140,6 +140,14 @@ class HouseholdTaxResult:
     per_person: Mapping[UserId, TaxBreakdown]
     combined: TaxBreakdown
 
+    def monthly(self) -> HouseholdTaxResult:
+        """Each person's `monthly()`, and a household column that is their sum, so the columns
+        on screen add up. (`combined.monthly()` can differ from that sum by a cent.)"""
+        per_person = {user: b.monthly() for user, b in self.per_person.items()}
+        return HouseholdTaxResult(
+            self.filing_status, MappingProxyType(per_person), _total(list(per_person.values()))
+        )
+
 
 def progressive_tax(taxable: Money, brackets: Sequence[Bracket]) -> Money:
     """Tax on `taxable` across ascending brackets. Zero if taxable <= 0 or no brackets.
@@ -246,6 +254,9 @@ def compute_household_tax(
     Raises ValueError for MARRIED_JOINT with different states, or a state missing from `table`.
     """
     _check_household(people, status, table)
+    # A fixed order, so a half-cent tie in a joint split always goes to the same person (the
+    # lower user_id) however the caller lists them.
+    people = sorted(people, key=lambda p: p.user_id)
     federal_rules = table.federal
 
     retirement: list[Money] = []

@@ -377,6 +377,8 @@ def test_joint_split_uses_wages_after_traditional_401k() -> None:
     # A: 50,000 - 10,000 traditional = 40,000 wages; B 40,000. joint 80,000 as above, split 1:1.
     result = compute_household_tax([person(A, 50_000, "0.20", TRAD), person(B, 40_000)], J, TABLE)
     assert result.per_person[A].federal == result.per_person[B].federal == usd(5_000)
+    # T03 review: the Oklahoma share is split by taxable wages too (state 3,400 -> 1,700 each)
+    assert result.per_person[A].state == result.per_person[B].state == usd(1_700)
 
 
 def test_joint_additional_medicare_uses_combined_wages() -> None:
@@ -390,6 +392,14 @@ def test_joint_additional_medicare_uses_combined_wages() -> None:
 
 def test_joint_additional_medicare_is_split_by_wages() -> None:
     joint = compute_household_tax([person(A, 300_000), person(B, 0)], J, TABLE)
+    assert joint.per_person[A].additional_medicare == usd(1_000)
+    assert joint.per_person[B].additional_medicare == ZERO
+
+
+def test_joint_additional_medicare_ignores_a_traditional_401k() -> None:
+    # T03 review: A 300,000 with 50% traditional (capped 20,000), B 0. Medicare wages are still
+    # 300,000 -> (300,000 - 200,000) x 1% = 1,000, all A's (split by gross, not taxable wages).
+    joint = compute_household_tax([person(A, 300_000, "0.5", TRAD), person(B, 0)], J, TABLE)
     assert joint.per_person[A].additional_medicare == usd(1_000)
     assert joint.per_person[B].additional_medicare == ZERO
 
@@ -415,9 +425,14 @@ def test_joint_needs_one_state() -> None:
         compute_household_tax([person(A, state="OK"), person(B, state="TX")], J, TABLE)
 
 
-@pytest.mark.parametrize("status", [S, J])
-def test_a_state_missing_from_the_table_is_an_error(status: FilingStatus) -> None:
-    people = [person(A, state="KS"), person(B, state="KS")]
+@pytest.mark.parametrize(
+    ("status", "states"),
+    [(S, ["KS", "KS"]), (J, ["KS", "KS"]), (S, ["OK", "KS"])],  # T03 review: not just the first
+)
+def test_a_state_missing_from_the_table_is_an_error(
+    status: FilingStatus, states: list[str]
+) -> None:
+    people = [person(A, state=states[0]), person(B, state=states[1])]
     with pytest.raises(ValueError, match="KS"):
         compute_household_tax(people, status, TABLE)
 
@@ -502,18 +517,67 @@ def test_joint_income_tax_is_the_tax_on_combined_income_split_exactly(
     )
 
 
-@given(person_st)
+@given(person_st, person_st, st.sampled_from(list(FilingStatus)))
 def test_traditional_never_owes_more_income_tax_than_roth_and_fica_is_the_same(
     raw: tuple[int, Decimal, RetirementType],
+    other: tuple[int, Decimal, RetirementType],
+    status: FilingStatus,
 ) -> None:
+    # T03 review: also for married filing jointly, where additional Medicare is joint
     gross, pct, _ = raw
-    roth = compute_household_tax(_people([(gross, pct, ROTH)]), S, TABLE).combined
-    trad = compute_household_tax(_people([(gross, pct, TRAD)]), S, TABLE).combined
+    roth = compute_household_tax(_people([(gross, pct, ROTH), other]), status, TABLE).combined
+    trad = compute_household_tax(_people([(gross, pct, TRAD), other]), status, TABLE).combined
     assert trad.federal.cents <= roth.federal.cents
     assert trad.state.cents <= roth.state.cents
     assert trad.retirement == roth.retirement
     fica_lines = ("social_security", "medicare", "additional_medicare")
     assert [getattr(trad, f) for f in fica_lines] == [getattr(roth, f) for f in fica_lines]
+
+
+@given(st.lists(person_st, min_size=2, max_size=2), st.sampled_from(list(FilingStatus)))
+def test_the_order_of_people_does_not_change_anyones_tax(
+    raw: list[tuple[int, Decimal, RetirementType]], status: FilingStatus
+) -> None:
+    # T03 review: a half-cent tie in the joint split must not go to whoever is listed first
+    people = _people(raw)
+    forward = compute_household_tax(people, status, TABLE)
+    backward = compute_household_tax(people[::-1], status, TABLE)
+    assert dict(forward.per_person) == dict(backward.per_person)
+    assert forward.combined == backward.combined
+
+
+def test_a_half_cent_tie_goes_to_the_lower_user_id_whatever_the_order() -> None:
+    # 2 x 50,000.03 joint: wages 100,000.06 - 20,000 = 80,000.06 -> 2,000 + 60,000.06 x 20%
+    # = 14,000.012 -> 14,000.01, so 7,000.005 each: the tie's cent goes to the lower id.
+    for order in ([A, B], [B, A]):
+        people = [person(uid, "50000.03") for uid in order]
+        federal = compute_household_tax(people, J, TABLE).per_person
+        assert (federal[A].federal, federal[B].federal) == (usd("7000.01"), usd(7_000))
+
+
+@given(st.lists(person_st, min_size=1, max_size=2), st.sampled_from(list(FilingStatus)))
+def test_household_monthly_is_the_sum_of_each_persons_monthly(
+    raw: list[tuple[int, Decimal, RetirementType]], status: FilingStatus
+) -> None:
+    # T03 review: the household column must add up to the per-person columns on screen
+    if status is J and len(raw) != 2:
+        return
+    result = compute_household_tax(_people(raw), status, TABLE)
+    month = result.monthly()
+    assert month.filing_status is status
+    assert dict(month.per_person) == {u: b.monthly() for u, b in result.per_person.items()}
+    for field in dataclasses.fields(TaxBreakdown):
+        assert getattr(month.combined, field.name) == _sum(
+            [getattr(b, field.name) for b in month.per_person.values()]
+        )
+
+
+def test_household_monthly_by_hand() -> None:
+    # T03 review example: 85,000.06 + 62,000.06 single on the 2026 table gave a household
+    # monthly net 1 cent below the two people's. Here: two people at 50,000.06 and 30,000.06.
+    result = compute_household_tax([person(A, "50000.06"), person(B, "30000.06")], S, TABLE)
+    month = result.monthly()
+    assert month.combined.net == month.per_person[A].net + month.per_person[B].net
 
 
 @given(person_st)
