@@ -5,9 +5,12 @@ This file is the record a fresh clone can check.
 A failure here means: record the change here.
 """
 
+import ast
+import importlib.util
 import inspect
 import types
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, cast
 
 from finance_app.domain import budget, money, projection
@@ -19,6 +22,9 @@ PLANNED = {
     "money.Money": "(cents: int)",
     "money.Money.from_decimal": "(amount: Decimal) -> Money",
     "money.Money.to_decimal": "(self) -> Decimal",
+    "money.Money.__add__": "(self, other: Money) -> Money",
+    "money.Money.__sub__": "(self, other: Money) -> Money",
+    "money.Money.__neg__": "(self) -> Money",
     "money.Money.scale": "(self, rate: Decimal) -> Money",
     "money.Money.monthly": "(self) -> Money",
     "money.ZERO": "Money",
@@ -61,21 +67,49 @@ def _signature(function: Callable[..., Any]) -> str:
     return str(inspect.signature(function)).replace("'", "").removesuffix(" -> None")
 
 
+# Not something a caller uses: validation, and what Python 3.14 generates for annotations.
+_NOT_API = {"__post_init__", "__annotate_func__"}
+
+
+def _constants(source: str) -> set[str]:
+    """Names assigned at the top level of a module, whatever the type of their value."""
+    targets: list[ast.expr] = []
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign):
+            targets += node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets.append(node.target)
+    return {n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)}
+
+
+def _is_written_in(function: object, file: str) -> bool:
+    """False for the methods @dataclass generates."""
+    return isinstance(function, types.FunctionType) and function.__code__.co_filename == file
+
+
 def public_api(module: types.ModuleType) -> dict[str, str]:
-    """Every public name defined in `module` (and public members of its classes) -> signature."""
+    """Every public name defined in `module` -> signature (a constant -> its type).
+
+    Includes the public members of its classes, and operators such as __add__.
+    """
+    assert module.__file__ is not None
     short = module.__name__.rpartition(".")[2]
+    constants = _constants(Path(module.__file__).read_text(encoding="utf-8"))
     found: dict[str, str] = {}
     for name, value in vars(module).items():
-        if name.startswith("_") or getattr(value, "__module__", None) != module.__name__:
+        if name.startswith("_"):
             continue
-        if not callable(value):
+        if name in constants:
             found[f"{short}.{name}"] = type(value).__name__
+            continue
+        if getattr(value, "__module__", None) != module.__name__ or not callable(value):
             continue
         found[f"{short}.{name}"] = _signature(value)
         if not isinstance(value, type):
             continue
         for member, raw in vars(cast(type[Any], value)).items():
-            if member.startswith("_"):
+            is_operator = member.startswith("__") and _is_written_in(raw, module.__file__)
+            if member in _NOT_API or (member.startswith("_") and not is_operator):
                 continue
             key = f"{short}.{name}.{member}"
             if isinstance(raw, property) and raw.fget is not None:
@@ -94,26 +128,45 @@ def test_nothing_is_both_planned_and_added() -> None:
     assert PLANNED.keys() & ADDED.keys() == set()
 
 
-def test_the_finder_sees_new_functions_methods_properties_and_constants() -> None:
-    module = types.ModuleType("pkg.planted")
-    source = (
+def test_the_finder_sees_every_kind_of_public_name(tmp_path: Path) -> None:
+    path = tmp_path / "planted.py"
+    path.write_text(
+        "from dataclasses import dataclass\n"
+        "from decimal import Decimal\n"
+        "@dataclass(frozen=True)\n"
         "class Thing:\n"
+        "    size: int = 0\n"
+        "    def __post_init__(self) -> None: ...\n"
+        "    def __mul__(self, n: int) -> 'Thing': ...\n"
         "    def method(self, x: int) -> int: ...\n"
         "    @property\n"
-        "    def size(self) -> int: ...\n"
+        "    def area(self) -> int: ...\n"
         "    @staticmethod\n"
         "    def make() -> 'Thing': ...\n"
         "    def _hidden(self) -> None: ...\n"
         "def helper(a: str = 'x') -> str: ...\n"
         "def _private() -> None: ...\n"
         "ONE = Thing()\n"
+        "COUNT = 12\n"  # T04 review: constants of imported or builtin types were missed
+        "RATE: Decimal = Decimal(1)\n"
+        "LOW, HIGH = 1, 2\n"
+        "_SECRET = 3\n",
+        encoding="utf-8",
     )
-    exec(compile(source, "planted.py", "exec"), module.__dict__)
+    spec = importlib.util.spec_from_file_location("planted", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
     assert public_api(module).keys() == {
         "planted.Thing",
+        "planted.Thing.__mul__",
         "planted.Thing.method",
-        "planted.Thing.size",
+        "planted.Thing.area",
         "planted.Thing.make",
         "planted.helper",
         "planted.ONE",
+        "planted.COUNT",
+        "planted.RATE",
+        "planted.LOW",
+        "planted.HIGH",
     }

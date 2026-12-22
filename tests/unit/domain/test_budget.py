@@ -24,7 +24,7 @@ from finance_app.domain.models import (
 from finance_app.domain.money import ZERO, Money
 
 HOME = HouseholdId(1)
-RENT, GROCERIES, CAR = CategoryId(1), CategoryId(2), CategoryId(3)
+RENT, GROCERIES, CAR, FUN = CategoryId(1), CategoryId(2), CategoryId(3), CategoryId(4)
 ME, PARTNER = UserId(1), UserId(2)
 MARCH = YearMonth(2026, 3)
 
@@ -125,7 +125,11 @@ def test_uncategorized_and_unbudgeted_spending_is_in_no_row() -> None:
 
 
 def test_only_the_month_asked_for_counts() -> None:
-    budgets = [plan(RENT, 1_400, YearMonth(2026, 2)), plan(RENT, 1_500)]
+    budgets = [
+        plan(RENT, 1_400, YearMonth(2026, 2)),
+        plan(RENT, 1_500),
+        plan(CAR, 450, YearMonth(2025, 3)),  # T04 review: same month, other year
+    ]
     transactions = [
         spend(RENT, 1, posted=date(2026, 2, 28)),
         spend(RENT, 10, posted=date(2026, 3, 1)),
@@ -171,7 +175,9 @@ def test_one_month_plan_maps_each_category_to_its_amount() -> None:
     ("budgets", "message"),
     [
         ([plan(RENT, 1), plan(RENT, 1)], "category"),
+        ([plan(RENT, 1), plan(CAR, 1), plan(RENT, 2)], "category"),  # not side by side
         ([plan(RENT, 1), plan(CAR, 1, YearMonth(2026, 4))], "month"),
+        ([plan(RENT, 1), plan(CAR, 1, YearMonth(2025, 3))], "month"),  # same month, other year
         ([plan(RENT, 1), plan(CAR, 1, household=HouseholdId(2))], "household"),
     ],
 )
@@ -198,30 +204,35 @@ def _cents(category: CategoryId | None, cents: int, owner: UserId, posted: date)
 
 transaction_st = st.builds(
     _cents,
-    st.sampled_from([RENT, GROCERIES, CAR, None]),
+    st.sampled_from([RENT, GROCERIES, CAR, FUN, None]),
     st.integers(min_value=-(10**7), max_value=10**7),
     st.sampled_from([ME, PARTNER]),
-    st.dates(date(2026, 2, 20), date(2026, 4, 10)),
+    st.dates(date(2026, 2, 20), date(2026, 4, 10))
+    | st.sampled_from([date(2025, 3, 15), date(2027, 3, 15)]),
 )
 transactions_st = st.lists(transaction_st, max_size=30)
-BUDGETS = [plan(RENT, 1_500), plan(GROCERIES, 800)]  # CAR is not budgeted
+BUDGETS = [plan(RENT, 1_500), plan(GROCERIES, 800), plan(FUN, 0)]  # CAR is not budgeted
 
 
 def _spent(rows: Sequence[CategoryActual]) -> list[int]:
     return [r.spent.cents for r in rows]
 
 
-@given(transactions_st)
-def test_spent_matches_a_plain_filter_and_sum(transactions: list[Transaction]) -> None:
+@given(transactions_st, st.sampled_from([None, ME, PARTNER]))
+def test_spent_matches_a_plain_filter_and_sum(
+    transactions: list[Transaction], owner: UserId | None
+) -> None:
     expected = [
         sum(
             t.amount.cents
             for t in transactions
-            if t.category_id == category and t.posted.isoformat().startswith("2026-03-")
+            if t.category_id == category
+            and t.posted.isoformat().startswith("2026-03-")
+            and t.owner_id in ([ME, PARTNER] if owner is None else [owner])
         )
-        for category in (RENT, GROCERIES)
+        for category in (RENT, GROCERIES, FUN)
     ]
-    assert _spent(budget_vs_actual(BUDGETS, transactions, MARCH)) == expected
+    assert _spent(budget_vs_actual(BUDGETS, transactions, MARCH, owner)) == expected
 
 
 @given(transactions_st)

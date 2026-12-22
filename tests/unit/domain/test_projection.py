@@ -35,14 +35,14 @@ def plan(category: CategoryId, dollars: int | str, month: YearMonth = MARCH) -> 
     return Budget(HOME, category, month, usd(dollars))
 
 
-def household(*yearly: Money) -> HouseholdTaxResult:
+def household(*yearly: Money, status: FilingStatus = FilingStatus.SINGLE) -> HouseholdTaxResult:
     """People who take home their whole gross, so the net is easy to follow by hand."""
 
     def untaxed(gross: Money) -> TaxBreakdown:
         return TaxBreakdown(gross, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, gross)
 
     return HouseholdTaxResult(
-        FilingStatus.SINGLE,
+        status,
         {UserId(i): untaxed(gross) for i, gross in enumerate(yearly, start=1)},
         untaxed(sum(yearly, ZERO)),
     )
@@ -71,10 +71,13 @@ def test_planning_more_than_the_take_home_is_a_negative_leftover() -> None:
     assert (result.leftover_monthly, result.leftover_yearly) == (usd("-200.50"), usd(-2_406))
 
 
-def test_net_is_the_sum_of_each_persons_month_not_a_twelfth_of_the_combined_year() -> None:
+@pytest.mark.parametrize("status", list(FilingStatus))  # T04 review: not just single
+def test_net_is_the_sum_of_each_persons_month_not_a_twelfth_of_the_combined_year(
+    status: FilingStatus,
+) -> None:
     # T03 open #2. Each: 12,000.06 / 12 = 1,000.005 -> 1,000.01, so 2,000.02 together.
     # combined.monthly() would give 24,000.12 / 12 = 2,000.01.
-    take_home = household(usd("12000.06"), usd("12000.06"))
+    take_home = household(usd("12000.06"), usd("12000.06"), status=status)
     assert take_home.combined.monthly().net == usd("2000.01")
     assert project_leftover(take_home, []).net_monthly == usd("2000.02")
 
@@ -102,6 +105,13 @@ def test_budgets_from_two_months_are_an_error_not_a_double_plan() -> None:
         )
 
 
+def test_budgets_from_two_households_are_an_error() -> None:
+    # T04 review: checked through project_leftover too, not only in one_month_plan
+    other = Budget(HouseholdId(2), GROCERIES, MARCH, usd(50))
+    with pytest.raises(ValueError, match="household"):
+        project_leftover(household(usd(12_000)), [plan(RENT, 100), other])
+
+
 def test_two_budgets_for_one_category_are_an_error() -> None:
     with pytest.raises(ValueError, match="category"):
         project_leftover(household(usd(12_000)), [plan(RENT, 100), plan(RENT, 100)])
@@ -126,9 +136,15 @@ def _budgets(planned: Sequence[int]) -> list[Budget]:
     return [Budget(HOME, CategoryId(i), MARCH, Money(c)) for i, c in enumerate(planned, start=1)]
 
 
-@given(st.lists(cents_st, min_size=1, max_size=2), st.lists(cents_st, max_size=8))
-def test_the_projection_adds_up(yearly: list[int], planned: list[int]) -> None:
-    take_home = household(*map(Money, yearly))
+@given(
+    st.lists(cents_st, min_size=1, max_size=2),
+    st.lists(cents_st, max_size=8),
+    st.sampled_from(list(FilingStatus)),
+)
+def test_the_projection_adds_up(
+    yearly: list[int], planned: list[int], status: FilingStatus
+) -> None:
+    take_home = household(*map(Money, yearly), status=status)
     result = project_leftover(take_home, _budgets(planned))
     people = take_home.monthly().per_person.values()
     assert result.net_monthly.cents == sum(b.net.cents for b in people)
