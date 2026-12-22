@@ -135,6 +135,15 @@ def _total(breakdowns: Sequence[TaxBreakdown]) -> TaxBreakdown:
 
 
 @dataclass(frozen=True, slots=True)
+class MonthlyTakeHome:
+    """One month of a HouseholdTaxResult. Stub: T04 makes monthly() return it."""
+
+    filing_status: FilingStatus
+    per_person: Mapping[UserId, TaxBreakdown]
+    combined: TaxBreakdown
+
+
+@dataclass(frozen=True, slots=True)
 class HouseholdTaxResult:
     filing_status: FilingStatus
     per_person: Mapping[UserId, TaxBreakdown]

@@ -21,6 +21,11 @@ class CategoryActual:
         raise NotImplementedError("T04")
 
 
+def one_month_plan(budgets: Sequence[Budget]) -> dict[CategoryId, Money]:
+    """Planned amount per category, for one household and one month."""
+    raise NotImplementedError("T04")
+
+
 def budget_vs_actual(
     budgets: Sequence[Budget],
     transactions: Sequence[Transaction],
