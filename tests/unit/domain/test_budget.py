@@ -191,10 +191,13 @@ def test_budget_vs_actual_checks_its_month_the_same_way() -> None:
 
 # --- properties ------------------------------------------------------------------------------
 
+
+def _cents(category: CategoryId | None, cents: int, owner: UserId, posted: date) -> Transaction:
+    return replace(spend(category, 0, owner, posted), amount=Money(cents))
+
+
 transaction_st = st.builds(
-    lambda category, cents, owner, posted: replace(
-        spend(category, 0, owner, posted), amount=Money(cents)
-    ),
+    _cents,
     st.sampled_from([RENT, GROCERIES, CAR, None]),
     st.integers(min_value=-(10**7), max_value=10**7),
     st.sampled_from([ME, PARTNER]),

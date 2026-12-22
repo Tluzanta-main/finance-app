@@ -136,7 +136,11 @@ def _total(breakdowns: Sequence[TaxBreakdown]) -> TaxBreakdown:
 
 @dataclass(frozen=True, slots=True)
 class MonthlyTakeHome:
-    """One month of a HouseholdTaxResult. Stub: T04 makes monthly() return it."""
+    """One month of a HouseholdTaxResult; `combined` is the sum of the people.
+
+    Its own type, without a `monthly()`, so a month can't be divided by 12 again or passed where
+    the yearly result is expected.
+    """
 
     filing_status: FilingStatus
     per_person: Mapping[UserId, TaxBreakdown]
@@ -149,11 +153,11 @@ class HouseholdTaxResult:
     per_person: Mapping[UserId, TaxBreakdown]
     combined: TaxBreakdown
 
-    def monthly(self) -> HouseholdTaxResult:
+    def monthly(self) -> MonthlyTakeHome:
         """Each person's `monthly()`, and a household column that is their sum, so the columns
         on screen add up. (`combined.monthly()` can differ from that sum by a cent.)"""
         per_person = {user: b.monthly() for user, b in self.per_person.items()}
-        return HouseholdTaxResult(
+        return MonthlyTakeHome(
             self.filing_status, MappingProxyType(per_person), _total(list(per_person.values()))
         )
 

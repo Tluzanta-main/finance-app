@@ -43,6 +43,13 @@ class YearMonth:
     year: int
     month: int  # 1-12
 
+    def __post_init__(self) -> None:
+        # A month that doesn't exist would match no transactions and look like an empty month.
+        if type(self.year) is not int or type(self.month) is not int:
+            raise TypeError(f"year and month must be ints, got {self.year!r}, {self.month!r}")
+        if not 1 <= self.month <= 12:
+            raise ValueError(f"month must be from 1 to 12, got {self.month}")
+
 
 @dataclass(frozen=True, slots=True)
 class Household:
@@ -106,7 +113,13 @@ class Budget:
     household_id: HouseholdId
     category_id: CategoryId
     month: YearMonth
-    planned: Money
+    planned: Money  # never negative: that would add to the leftover
+
+    def __post_init__(self) -> None:
+        if type(self.planned) is not Money:
+            raise TypeError(f"planned must be Money, got {type(self.planned).__name__}")
+        if self.planned.cents < 0:
+            raise ValueError(f"planned must not be negative, got {self.planned.to_decimal()}")
 
 
 DEFAULT_CATEGORIES: tuple[tuple[str, CategoryKind], ...] = (
