@@ -92,13 +92,17 @@ class TaxTableProvider(Protocol):
     def for_year(self, year: int) -> TaxYearTable: ...
 
 
-# --- Repositories (every query is household-scoped) ------------------------------
+# --- Repositories (household-scoped; tests/unit/domain/test_ports.py lists the exceptions) ---
+# An unknown id raises LookupError. Data the store refuses, such as a taken username or another
+# household's category, raises ValueError and stores nothing.
 
 
 class HouseholdRepository(Protocol):
     def get(self, household_id: HouseholdId) -> Household: ...
 
-    def save(self, household: Household) -> None: ...
+    def save(self, household: Household) -> None:
+        """Insert or update. A new household starts with DEFAULT_CATEGORIES."""
+        ...
 
 
 class UserRepository(Protocol):
@@ -159,7 +163,11 @@ class TransactionRepository(Protocol):
         incoming: Sequence[IncomingTransaction],
         categorize: dict[str, CategoryId | None],
     ) -> int:
-        """Insert or update by external_id; `categorize` maps external_id -> category."""
+        """Insert or update by external_id; `categorize` maps external_id -> category.
+
+        A category chosen with `set_category` is kept, and so is the category of a stored
+        transaction that `categorize` leaves out. Returns how many transactions were written.
+        """
         ...
 
     def remove_by_external_ids(self, account_id: AccountId, external_ids: Sequence[str]) -> int: ...
@@ -168,9 +176,9 @@ class TransactionRepository(Protocol):
         self, household_id: HouseholdId, month: YearMonth, owner: UserId | None = None
     ) -> list[Transaction]: ...
 
-    def set_category(
-        self, transaction_id: TransactionId, category_id: CategoryId | None
-    ) -> None: ...
+    def set_category(self, transaction_id: TransactionId, category_id: CategoryId | None) -> None:
+        """A person's own choice (None = no category). Later syncs don't change it."""
+        ...
 
     def get_cursor(self, account_id: AccountId) -> str | None: ...
 

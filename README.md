@@ -2,7 +2,7 @@
 
 A budgeting app for a two-person household. It answers one question: **after taxes, 401k and planned bills, what's left each month?**
 
-> **Status: in progress.** The calculations are built and tested. The database, login, Plaid connection and screens are not built yet, so there is no app to open. See [Status](#status).
+> **Status: in progress.** The calculations and the database are built and tested. The login, Plaid connection and screens are not built yet, so there is no app to open. See [Status](#status).
 
 ## Example
 
@@ -32,8 +32,8 @@ Results are estimates. They assume wages only and the standard deduction, with n
 | 2026 tax rules: federal, Social Security, Medicare, Oklahoma, 401k limit | Done |
 | Take-home pay, single or married filing jointly, Roth or traditional 401k | Done |
 | Budget vs. actual spending, and the leftover projection | Done |
-| Database and default categories | Next |
-| Login for two people | Planned |
+| Database and default categories | Done |
+| Login for two people | Next |
 | Screens: income, budget, transactions, dashboard | Planned |
 | Bank and card transactions through Plaid (test data first) | Planned |
 | CSV and OFX import | Planned |
@@ -92,7 +92,7 @@ The `domain` layer holds the rules and uses only Python's standard library, so i
 
 All the decisions are in [`docs/adr/`](docs/adr/), and the terms are in the [glossary](docs/glossary.md).
 
-Built with Python 3.12, with NiceGUI, SQLite, SQLAlchemy and Plaid chosen for the parts still to come.
+Built with Python 3.12, SQLite and SQLAlchemy, with NiceGUI and Plaid chosen for the parts still to come.
 
 ## How it's tested
 

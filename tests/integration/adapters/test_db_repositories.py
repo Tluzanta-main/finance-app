@@ -3,9 +3,11 @@
 Two households live in every test database, so a query that forgets its household fails here.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from threading import Barrier
 
 import pytest
 from sqlalchemy import Engine, text
@@ -312,6 +314,22 @@ def test_syncing_again_updates_instead_of_duplicating(db: Repositories) -> None:
         "New shop",
         "NEW",
     )
+
+
+def test_two_syncs_at_once_store_each_transaction_once(db: Repositories) -> None:
+    # The UI runs services in threads, and either partner can press "Sync now".
+    account = _account(db, _user(db))
+    start = Barrier(2)
+
+    def sync(batch: list[IncomingTransaction]) -> int:
+        start.wait()
+        return db.transactions.upsert_many(account, batch, {})
+
+    rounds = [[_incoming(f"{n}-{i}") for i in range(5)] for n in range(20)]
+    with ThreadPoolExecutor(2) as pool:
+        for batch in rounds:
+            assert list(pool.map(sync, [batch, batch])) == [5, 5]
+    assert len(db.transactions.list_for_month(OURS, MARCH)) == 100
 
 
 def test_the_same_id_twice_in_one_batch_keeps_the_last(db: Repositories) -> None:
