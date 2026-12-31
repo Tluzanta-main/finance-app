@@ -15,6 +15,7 @@ Use these words the same way in code, the database, and chat.
 | External ID | The source's own ID for a transaction; used to avoid duplicates. | `external_id` |
 | Cursor | Plaid's bookmark for "changes since the last sync". | `get_cursor` / `set_cursor` |
 | Category | A spending bucket: Rent, Utilities, Car, Subscriptions (fixed); Groceries, Miscellaneous (variable). | `Category`, `CategoryKind` |
+| Chosen category | A category a person picked for a transaction. A sync never changes it. | `set_category`, `category_is_manual` |
 | Budget | The planned amount for one category in one month (a budget period). Never negative. | `Budget`, `YearMonth` |
 | Budget vs actual | Planned vs spent per budgeted category for a month. Refunds lower spent; the person filter changes spent, not planned. | `CategoryActual` |
 | Income profile | One person's salary, state, and 401k settings for a tax year. | `IncomeProfile`, `PersonTaxInput` (what the tax engine reads) |
