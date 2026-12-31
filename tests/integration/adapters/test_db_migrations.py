@@ -62,3 +62,11 @@ def test_downgrade_removes_everything(database: Path, config: Config) -> None:
     command.upgrade(config, "head")
     command.downgrade(config, "base")
     assert _tables(database) == set()
+
+
+def test_no_revision_depends_on_the_app() -> None:
+    # An old revision has to keep building the same tables after the app's code changes.
+    revisions = list((ROOT / "migrations" / "versions").glob("*.py"))
+    assert revisions
+    for path in revisions:
+        assert "finance_app" not in path.read_text(encoding="utf-8"), path.name

@@ -42,7 +42,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "DTZ"]
 
 # --- Types ---------------------------------------------------------------------
 [tool.pyright]
-include = ["src", "tests", "scripts"]
+include = ["src", "tests", "scripts", "migrations"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 # A test's "pyright: ignore" also proves pyright rejects that line: a stale one is an error.
